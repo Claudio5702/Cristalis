@@ -3,6 +3,8 @@
 
 #include "guest.h"
 
+#include <atomic>
+
 // Maps the register block. Returns false on failure.
 bool GpuInit();
 void GpuInitRingBuffer(uint32_t physicalAddress, uint32_t sizeLog2);
@@ -13,6 +15,8 @@ void GpuWriteSwapPacket(uint32_t buffer, uint32_t frontBuffer, uint32_t width, u
 uint32_t GpuFrameCount();
 // The game has moved its ring buffer's write pointer (sub_820F8B30, its only writer): new commands.
 void GpuKicked();
+// The map's motion drawn between the game's steps, 15 a second (the launcher's "Smooth motion").
+extern std::atomic<bool> g_smoothMotion;
 
 // Runs a guest function on the calling host thread, creating a guest thread
 // block for it on first use. A non-negative processor is written to the PCR as

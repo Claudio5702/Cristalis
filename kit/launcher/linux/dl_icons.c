@@ -47,6 +47,10 @@ static bool icon_shapes(unsigned code) {
   static const double folder[] = {0.08, 0.24, 0.38, 0.24, 0.46, 0.34, 0.92, 0.34, 0.92, 0.8, 0.08, 0.8};
   static const double page[] = {0.24, 0.1, 0.6, 0.1, 0.78, 0.28, 0.78, 0.9, 0.24, 0.9};
   static const double box[] = {0.12, 0.3, 0.5, 0.14, 0.88, 0.3, 0.88, 0.72, 0.5, 0.88, 0.12, 0.72};
+  static const double brush[] = {0.52, 0.42, 0.74, 0.1, 0.9, 0.26, 0.58, 0.48};
+  static const double bolt[] = {0.6, 0.08, 0.22, 0.56, 0.47, 0.56, 0.4, 0.92, 0.78, 0.42, 0.53, 0.42};
+  static const double left_page[] = {0.5, 0.24, 0.3, 0.17, 0.08, 0.2, 0.08, 0.82, 0.3, 0.78, 0.5, 0.85};
+  static const double right_page[] = {0.5, 0.24, 0.7, 0.17, 0.92, 0.2, 0.92, 0.82, 0.7, 0.78, 0.5, 0.85};
   shape_n = 0;
   switch (code) {
     case 0xE768: outline(play, 3); break; // Play
@@ -130,6 +134,14 @@ static bool icon_shapes(unsigned code) {
     case 0xE896: // Update: an arrow down to a line (Segoe's "Download")
       line(0.5, 0.12, 0.5, 0.64), line(0.28, 0.42, 0.5, 0.64), line(0.72, 0.42, 0.5, 0.64);
       line(0.16, 0.86, 0.84, 0.86);
+      break;
+    case 0xE945: outline(bolt, 6); break; // cheats (Segoe's "LightningBolt", 3.10)
+    case 0xE771: // the enhancements (Segoe's "Personalize", 3.30): a paintbrush
+      outline(brush, 4);
+      line(0.14, 0.88, 0.56, 0.46);
+      break;
+    case 0xE736: // the guide (Segoe's "ReadingMode", 3.10): an open book
+      outline(left_page, 6), outline(right_page, 6);
       break;
     case 0xE71D: // other games (Segoe's "All apps"): a list, a small square before each line
       for (int k = 0; k < 3; k++) {

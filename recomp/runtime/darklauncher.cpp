@@ -15,6 +15,7 @@
 #include "config.h"
 #include "debug_script.h"
 #include "game_state.h"
+#include "gpu.h"
 #include "guest.h"
 #include "xex_header.h"
 
@@ -33,6 +34,8 @@ extern "C"
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
@@ -89,6 +92,7 @@ std::atomic<bool> g_fastForward;
 // chosen, counted along the rows (the debug mode's "digit <n>" too)
 std::atomic<int> g_digit;
 int g_fillSetting = 1;       // the picture at the screen's proportions, the game's backgrounds stretched (DlBridgeFill)
+int g_smoothSetting = 1;     // the map's motion drawn between the game's steps (gpu.cpp, g_smoothMotion)
 int g_languageSetting = 0;     // 0: Windows, then kGameLanguages
 int g_liveNotice = 0, g_storageChoice = 0;
 std::atomic<uint32_t> g_motors; // the game's rumble, left << 16 | right, passed on in Frame
@@ -154,6 +158,16 @@ const DlText t_hResolution = { L"ゲームが画像を描く大きさです。�
     L"El tamaño al que el juego dibuja sus imágenes: más grande es más nítido en una pantalla grande, pero más pesado.",
     L"O tamanho em que o jogo desenha as imagens: maior fica mais nítido numa tela grande, mas mais pesado.",
     L"Die Größe, in der das Spiel seine Bilder zeichnet: größer ist auf großen Bildschirmen schärfer, aber aufwendiger.", L"La dimensione a cui il gioco disegna le immagini: più grande è più nitida su un grande schermo, ma più pesante." };
+
+const DlText t_smooth = { L"なめらかな動き", L"Mouvement fluide", L"Smooth motion", L"Movimiento fluido", L"Movimento suave",
+    L"Flüssige Bewegung", L"Movimento fluido" };
+const DlText t_hSmooth = { L"ゲームはマップ上のものを 1 秒に 15 回しか動かしません。その間を描き足して、敵や攻撃が 60 回なめらかに動きます（最大 0.05 秒遅れて表示）。",
+    L"Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde. Les positions intermédiaires sont dessinées : ennemis et attaques bougent 60 fois par seconde (affichés au plus 0,05 s en retard).",
+    L"The game moves what is on the map only 15 times a second. The positions in between are drawn: enemies and attacks move 60 times a second (shown at most 0.05 s late).",
+    L"El juego solo mueve lo que hay en el mapa 15 veces por segundo. Se dibujan las posiciones intermedias: enemigos y ataques se mueven 60 veces por segundo (mostrados como mucho 0,05 s tarde).",
+    L"O jogo só move o que está no mapa 15 vezes por segundo. As posições intermediárias são desenhadas: inimigos e ataques se movem 60 vezes por segundo (mostrados no máximo 0,05 s atrasados).",
+    L"Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde. Die Zwischenpositionen werden gezeichnet: Gegner und Angriffe bewegen sich 60-mal pro Sekunde (höchstens 0,05 s verspätet).",
+    L"Il gioco muove ciò che è sulla mappa solo 15 volte al secondo. Le posizioni intermedie vengono disegnate: nemici e attacchi si muovono 60 volte al secondo (mostrati al massimo 0,05 s in ritardo)." };
 
 const DlText t_fill = { L"画面いっぱいに表示", L"Remplir l'écran", L"Fill the screen", L"Llenar la pantalla", L"Preencher a tela",
     L"Bildschirm füllen", L"Riempi lo schermo" };
@@ -319,6 +333,7 @@ const DlRow kPictureRows[] =
 {
     { DL_CHOICE, t_resolution, t_hResolution, &g_scaleSetting, kSizeCount - 1, nullptr, ScaleText },
     { DL_SWITCH, t_fill, t_hFill, &g_fillSetting, 1 },
+    { DL_SWITCH, t_smooth, t_hSmooth, &g_smoothSetting, 1 },
 };
 
 // ---- The game's page ----
@@ -357,6 +372,7 @@ void Setup()
     dl_function(t_fastForward, t_hFastForward, "key_fast", 'F', "_fast", [] { g_fastForward = !g_fastForward; }, true);
     dl_digits([](int digit) { g_digit = digit; });
     dl_setting("fill_screen", &g_fillSetting, 0, 1, false);
+    dl_setting("smooth_motion", &g_smoothSetting, 0, 1, false);
     dl_setting("game_language", &g_languageSetting, 0, kGameLanguageCount, true);
     dl_setting("live_notice", &g_liveNotice, 0, 1, false);
     dl_setting("storage_choice", &g_storageChoice, 0, 1, false);
@@ -421,41 +437,27 @@ void Status(char* out, int n)
 // What is new in this version (GAME_VERSION, project.h), one line per news: its title, then | and what
 // it is. Shown once, the first time the version starts.
 const DlText t_news = {
-    L"音と操作の遅れを修正|しばらく遊ぶと音と操作が 1 秒近く遅れることがありました。直りました。\n"
-    L"メニューがすばやく|ポーズメニューやヘルプ、リプレイのメニューまで、ポインターにすぐ追いつきます。\n"
-    L"数字キー|ユニットの列で 1〜9 キーを押すと、そのユニットを選べます。\n"
-    L"タッチ操作|指でも遊びやすくなりました。画面の「戻る」に触れると B ボタンと同じです。\n"
-    L"実績と更新|ポーズメニューの「実績」でランチャーの実績ページが開きます。新しいバージョンはホーム画面に表示されます。",
-    L"Plus de retard|Après quelques minutes, le son et les commandes pouvaient prendre près d'une seconde de retard. C'est corrigé.\n"
-    L"Des menus plus rapides|Le menu pause, l'aide et même le menu des replays suivent le pointeur tout de suite.\n"
-    L"Touches chiffres|Dans la rangée d'unités, les touches 1 à 9 choisissent l'unité directement.\n"
-    L"Écran tactile|Le jeu se joue mieux au doigt : toucher « Retour » à l'écran fait comme le bouton B.\n"
-    L"Succès et mises à jour|« Succès » dans le menu pause ouvre la page des succès du lanceur. Une nouvelle version s'affiche sur l'accueil, sous « Jouer ».",
-    L"No more lag|After a few minutes the sound and the controls could fall almost a second behind. Fixed.\n"
-    L"Quicker menus|The pause menu, the help and even a replay's menu now follow the pointer at once.\n"
-    L"Digit keys|In the row of units, keys 1 to 9 choose that unit straight away.\n"
-    L"Touch screens|The game plays better with a finger: touching \"Back\" on the screen works as the B button.\n"
-    L"Achievements and updates|\"Achievements\" in the pause menu opens the launcher's achievements page. A new version shows on the home page, under \"Play\".",
-    L"Sin retraso|Tras unos minutos, el sonido y los controles podían ir casi un segundo por detrás. Corregido.\n"
-    L"Menús más rápidos|El menú de pausa, la ayuda e incluso el menú de las repeticiones siguen al puntero enseguida.\n"
-    L"Teclas numéricas|En la fila de unidades, las teclas 1 a 9 eligen esa unidad directamente.\n"
-    L"Pantallas táctiles|El juego se juega mejor con el dedo: tocar «Atrás» en la pantalla equivale al botón B.\n"
-    L"Logros y actualizaciones|«Logros» en el menú de pausa abre la página de logros del lanzador. Una versión nueva aparece en el inicio, bajo «Jugar».",
-    L"Sem atraso|Depois de alguns minutos, o som e os controles podiam ficar quase um segundo atrasados. Corrigido.\n"
-    L"Menus mais rápidos|O menu de pausa, a ajuda e até o menu dos replays agora seguem o ponteiro na hora.\n"
-    L"Teclas numéricas|Na fileira de unidades, as teclas 1 a 9 escolhem essa unidade direto.\n"
-    L"Telas de toque|O jogo fica melhor com o dedo: tocar \"Voltar\" na tela vale como o botão B.\n"
-    L"Conquistas e atualizações|\"Conquistas\" no menu de pausa abre a página de conquistas do lançador. Uma versão nova aparece no início, abaixo de \"Jogar\".",
-    L"Keine Verzögerung mehr|Nach ein paar Minuten konnten Ton und Steuerung fast eine Sekunde hinterherhinken. Behoben.\n"
-    L"Schnellere Menüs|Das Pausenmenü, die Hilfe und sogar das Menü der Wiederholungen folgen dem Zeiger jetzt sofort.\n"
-    L"Zifferntasten|In der Reihe der Einheiten wählen die Tasten 1 bis 9 die Einheit direkt.\n"
-    L"Touchscreens|Das Spiel lässt sich besser mit dem Finger spielen: „Zurück“ auf dem Bildschirm wirkt wie die B-Taste.\n"
-    L"Erfolge und Updates|„Erfolge“ im Pausenmenü öffnet die Erfolgsseite des Launchers. Eine neue Version erscheint auf der Startseite unter „Spielen“.",
-    L"Niente più ritardo|Dopo qualche minuto suono e comandi potevano restare indietro di quasi un secondo. Risolto.\n"
-    L"Menu più rapidi|Il menu di pausa, l'aiuto e persino il menu dei replay ora seguono subito il puntatore.\n"
-    L"Tasti numerici|Nella fila di unità, i tasti da 1 a 9 scelgono subito quell'unità.\n"
-    L"Schermi tattili|Il gioco si gioca meglio con il dito: toccare «Indietro» sullo schermo vale come il pulsante B.\n"
-    L"Obiettivi e aggiornamenti|«Obiettivi» nel menu di pausa apre la pagina degli obiettivi del launcher. Una nuova versione compare nella home, sotto «Gioca».",
+    L"なめらかな動き|ゲームはマップ上のものを 1 秒に 15 回しか動かしませんが、その間も描くので、敵や攻撃が 60 回なめらかに動きます。設定の「画面」でオフにできます。\n"
+    L"始まりの音|起動して最初の数秒、音が途切れることがありました。直りました。\n"
+    L"新しい絵|ランチャーの背景、起動画面、アイコンを描き直しました。",
+    L"Mouvement fluide|Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde : les positions intermédiaires sont maintenant dessinées, ennemis et attaques bougent 60 fois par seconde. Se désactive dans Paramètres, Image.\n"
+    L"Le son au démarrage|Le son pouvait craquer pendant les premières secondes. C'est corrigé.\n"
+    L"De nouvelles images|Un nouveau fond pour le lanceur, une nouvelle image de démarrage et une nouvelle icône.",
+    L"Smooth motion|The game moves what is on the map only 15 times a second: the positions in between are now drawn, so enemies and attacks move 60 times a second. It can be turned off in Settings, Picture.\n"
+    L"Sound at the start|The sound could crackle in the first seconds. Fixed.\n"
+    L"New pictures|A new backdrop for the launcher, a new starting picture and a new icon.",
+    L"Movimiento fluido|El juego solo mueve lo que hay en el mapa 15 veces por segundo: ahora se dibujan las posiciones intermedias y enemigos y ataques se mueven 60 veces por segundo. Se desactiva en Ajustes, Imagen.\n"
+    L"El sonido al empezar|El sonido podía crepitar en los primeros segundos. Corregido.\n"
+    L"Imágenes nuevas|Un fondo nuevo para el lanzador, una nueva imagen de inicio y un nuevo icono.",
+    L"Movimento suave|O jogo só move o que está no mapa 15 vezes por segundo: agora as posições intermediárias são desenhadas e inimigos e ataques se movem 60 vezes por segundo. Pode ser desligado em Configurações, Imagem.\n"
+    L"O som no início|O som podia chiar nos primeiros segundos. Corrigido.\n"
+    L"Imagens novas|Um novo fundo para o lançador, uma nova imagem de início e um novo ícone.",
+    L"Flüssige Bewegung|Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde: die Zwischenpositionen werden jetzt gezeichnet, Gegner und Angriffe bewegen sich 60-mal pro Sekunde. Abschaltbar unter Einstellungen, Bild.\n"
+    L"Ton beim Start|Der Ton konnte in den ersten Sekunden knistern. Behoben.\n"
+    L"Neue Bilder|Ein neuer Hintergrund für den Launcher, ein neues Startbild und ein neues Symbol.",
+    L"Movimento fluido|Il gioco muove ciò che è sulla mappa solo 15 volte al secondo: ora le posizioni intermedie vengono disegnate e nemici e attacchi si muovono 60 volte al secondo. Si disattiva in Impostazioni, Immagine.\n"
+    L"Il suono all'avvio|Il suono poteva gracchiare nei primi secondi. Risolto.\n"
+    L"Nuove immagini|Un nuovo sfondo per il launcher, una nuova immagine di avvio e una nuova icona.",
 };
 
 // ---- The game ----
@@ -882,6 +884,7 @@ int Frame(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax)
 
     // the game's rumble, to Xbox and PlayStation controllers alike (DarkLauncher sends only changes, and
     // nothing outside the game)
+    g_smoothMotion = g_smoothSetting != 0;
     uint32_t motors = g_motors;
     dl_rumble(int(motors >> 16), int(motors & 0xFFFF));
 
@@ -892,14 +895,19 @@ int Frame(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax)
         g_unlocks.clear();
     }
 
-    // The sound of one picture (800 frames at 60 per second), never more: the mixer keeps its reserve
-    // full, so "a little more when much waits" (816, until 1.11.2) gave 2 % too much at every picture,
-    // and with DarkLauncher paced by the clock (not by the sound) it piled up there: almost a second of
-    // lag of the sound and of what the player sees after a minute (its 3.01 log showed it)
+    // The sound of one picture (800 frames at 60 per second). The mixer keeps its reserve full, so "a
+    // little more when much waits" (816, until 1.11.2) gave 2 % too much at every picture, and with
+    // DarkLauncher paced by the clock (not by the sound) it piled up there: almost a second of lag of the
+    // sound and of what the player sees after a minute (its 3.01 log showed it). A cushion of 50 ms is
+    // kept there instead, filled 6 % faster at the start or after the game fell short (loading): with
+    // exactly a picture's sound from the start, the sound broke up in the first seconds. (100 ms went
+    // past what DarkLauncher 3.02 lets wait: it shortened the sound, 92 ms in the first minute.)
     std::lock_guard lock(g_soundMutex);
+    constexpr int64_t kCushion = 2400;     // frames (50 ms)
+    static int64_t ahead;                  // frames given beyond a picture's each time, since the start
     size_t waiting = g_sound.size() / 2;
-    size_t count = std::min<size_t>(waiting, 800);
-    count = std::min<size_t>(count, size_t(audioMax));
+    size_t count = std::min<size_t>({ waiting, size_t(ahead < kCushion ? 848 : 800), size_t(audioMax) });
+    ahead = std::max<int64_t>(ahead + int64_t(count) - 800, -kCushion);
     for (size_t i = 0; i < count * 2; i++)
     {
         audio[i] = g_sound.front();
@@ -1056,9 +1064,49 @@ bool DlBridgePrompt(uint32_t* pixels, uint32_t width, uint32_t height)
     return false;
 }
 
+// Started by RecompLauncher (RECOMPLAUNCHER=1), which installs and updates the game itself from the
+// releases: DarkLauncher's own look for a new version turned off in the settings file before it reads
+// them ("Never update yourself when RECOMPLAUNCHER=1", its developer guide), so the two never fight.
+static void LeaveUpdatesToRecompLauncher(int argc, char* argv[])
+{
+    const char* launcher = getenv("RECOMPLAUNCHER");
+    if (launcher == nullptr || strcmp(launcher, "1") != 0)
+        return;
+    std::filesystem::path ini;
+    for (int k = 1; k + 1 < argc; k++)
+        if (strcmp(argv[k], "--ini") == 0)
+            ini = argv[k + 1];
+    if (ini.empty())
+    {
+        wchar_t program[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, program, MAX_PATH);
+        ini = std::filesystem::path(program).parent_path() / FILE_STEM ".ini";
+    }
+    std::vector<std::string> lines;
+    bool found = false;
+    {
+        std::ifstream in(ini);
+        for (std::string line; std::getline(in, line);)
+        {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.rfind("update_check=", 0) == 0)
+                line = "update_check=0", found = true;
+            lines.push_back(line);
+        }
+    }
+    if (!found)
+        lines.push_back("update_check=0");
+    std::ofstream out(ini, std::ios::trunc);
+    for (const std::string& line : lines)
+        out << line << '\n';
+    Log("RecompLauncher: updates are its own, the launcher's look for a new version turned off");
+}
+
 int DarkLauncherMain(int argc, char* argv[], void (*runGuest)())
 {
     g_runGuest = runGuest;
+    LeaveUpdatesToRecompLauncher(argc, argv);
     static DlGame game{};
     game.width = int(kMaxPictureWidth);
     game.height = int(kMaxPictureHeight);

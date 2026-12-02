@@ -1009,12 +1009,11 @@ static void note_draw(HDC dc, int h) { dl_draw_note(dc, 0, 0, h); }
 
 // The frame rate over a picture h pixels high: made again when the number changes.
 static bool fps_layer(HDC wdc, int h, int *lw, int *lh) {
-  static int made_fps = -1, made_h;
-  int fh = h / 24 < 10 ? 10 : h / 24;
-  *lw = fh * 6;
-  *lh = fh * 2;
-  if (made_fps == dl_fps_shown && made_h == h && gpu.t[GT_FPS].tex) return true;
-  made_fps = dl_fps_shown;
+  static int made_fps = -1, made_h, made_kind;
+  dl_fps_box(wdc, h, lw, lh); // (3.10: the detailed counter's lines too)
+  if (made_fps == dl_fps_serial && made_kind == dl_cfg.show_fps && made_h == h && gpu.t[GT_FPS].tex) return true;
+  made_fps = dl_fps_serial;
+  made_kind = dl_cfg.show_fps;
   made_h = h;
   return small_layer(wdc, GT_FPS, *lw, *lh, h, fps_draw);
 }
@@ -1106,10 +1105,16 @@ bool dl_gpu_show(bool rebuild, bool vsync) {
     if (good && note) good = note_layer(wdc, h, &nw, &nh);
     if (good && toast) good = toast_layer(wdc, h, &tw, &th);
   }
-  DlOverlay ov[DL_MAX_OVERLAYS]; // the game's pictures over its own, while it is played
+  DlOverlay ov[DL_MAX_OVERLAYS] = {{0}}; // the game's pictures over its own, while it is played
   int ov_n = dl_mode == M_GAME && dl_game->overlays ? dl_game->overlays(x, y, w, h, ov, DL_MAX_OVERLAYS) : 0;
-  for (int k = 0; good && k < ov_n && k < DL_MAX_OVERLAYS; k++)
-    if (ov[k].pixels && ov[k].w > 0 && ov[k].h > 0) good = gpu_upload(GT_OVERLAY + k, ov[k].pixels, ov[k].w, ov[k].h);
+  static DlOverlay ov_up[DL_MAX_OVERLAYS]; // what each overlay's texture holds (DlOverlay.serial: not again while the same)
+  for (int k = 0; good && k < ov_n && k < DL_MAX_OVERLAYS; k++) {
+    if (!ov[k].pixels || ov[k].w <= 0 || ov[k].h <= 0) continue;
+    const DlOverlay *u = &ov_up[k];
+    if (ov[k].serial && u->serial == ov[k].serial && u->pixels == ov[k].pixels && u->w == ov[k].w && u->h == ov[k].h && gpu.t[GT_OVERLAY + k].tex) continue;
+    good = gpu_upload(GT_OVERLAY + k, ov[k].pixels, ov[k].w, ov[k].h);
+    ov_up[k] = good ? ov[k] : (DlOverlay){0};
+  }
   if (wdc) ReleaseDC(dl_hwnd, wdc);
   // smooth motion: the picture over several screen refreshes, each one drawn again a step further
   int steps = dl_shot_path[0] ? 1 : dl_gpu_steps();

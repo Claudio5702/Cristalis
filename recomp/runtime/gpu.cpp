@@ -3,6 +3,7 @@
 // consumes them, keeps the register file, raises the graphics interrupts and
 // turns draws into calls on the host renderer.
 #include "gpu.h"
+#include "game_state.h"
 #include "renderer.h"
 #include "xex_header.h"
 
@@ -18,6 +19,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 constexpr uint32_t kRegisterBase = 0x7FC80000;
 constexpr uint32_t kRegisterCount = 0x5003;
@@ -73,6 +75,7 @@ static uint32_t g_drawCount;
 // CD_STATS accumulators, reset every report.
 static std::atomic<uint32_t> g_statDraws;
 static std::atomic<uint64_t> g_statDrawMicros;
+static std::atomic<uint64_t> g_statSmoothMicros; // (smooth motion's share, before the drawing)
 static std::atomic<uint64_t> g_statPresentMicros;
 static std::atomic<uint64_t> g_statIdleMicros;
 
@@ -91,6 +94,28 @@ static uint64_t g_binSelect = ~0ull;
 static uint64_t g_currentShader[2];
 static std::set<uint64_t> g_knownShaders[2];
 static uint32_t g_drawLogFrame; // CD_DRAWLOG=<frame>: describe every draw of that frame
+
+// ---- Smooth motion (the launcher's Picture page, "Smooth motion"; CD_SMOOTH=0 or 1 for tests) ----
+// The game moves its world 15 times a second: one picture in four, the other three draw the same again
+// (seen with CD_DRAWLOG over frames in a row). Each draw is looked for among those of the step before
+// (same texture, same size, nearest place) and drawn on the way from there to where it is now: a quarter
+// of the way more at each picture, there at the next step. Things move 60 times a second, a step (at
+// most 50 ms) behind. The picture of the step a draw is a frame of (an animation) is not changed.
+struct DrawPlace
+{
+    uint64_t key; // its texture, size and corners
+    float x, y;   // its top left corner, in pixels of the console's picture
+};
+static std::vector<DrawPlace> g_placesNow;    // the draws of the frame being made
+static std::vector<DrawPlace> g_placesLast;   // those of the frame before
+static std::unordered_multimap<uint64_t, std::pair<float, float>> g_placesStep, g_placesStepBefore; // at the last step, the one before
+static uint32_t g_stepFrame;                  // the frame of the last step
+std::atomic<bool> g_smoothMotion;
+static bool Smooth()
+{
+    static const char* forced = getenv("CD_SMOOTH");
+    return forced != nullptr ? forced[0] == '1' : g_smoothMotion.load(std::memory_order_relaxed);
+}
 
 static uint32_t PhysicalToVirtual(uint32_t address)
 {
@@ -597,8 +622,58 @@ static void Draw(uint32_t initiator, uint32_t indexBase)
     draw.scissor[2] = clamp(bottomRight & 0x7FFF, kHostWidth);
     draw.scissor[3] = clamp((bottomRight >> 16) & 0x7FFF, kHostHeight);
 
+    uint64_t smoothStart = Micros();
+    if (Smooth() && !draw.vertices.empty())
+    {
+        float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
+        for (auto& vertex : draw.vertices)
+        {
+            float w = vertex.w != 0 ? vertex.w : 1;
+            float x = (vertex.x / w * 0.5f + 0.5f) * kHostWidth, y = (0.5f - vertex.y / w * 0.5f) * kHostHeight;
+            left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+        }
+        // the key: its texture, its size (tenths of a pixel) and how many corners
+        uint64_t key = (draw.texture.present ? uint64_t(draw.texture.address) : 0) << 32 ^
+            uint64_t(std::lround((right - left) * 10)) << 16 ^ uint64_t(std::lround((bottom - top) * 10)) ^ uint64_t(draw.vertices.size()) << 56;
+        g_placesNow.push_back({ key, left, top });
+        // a moving thing only (the backgrounds, as wide as the picture, never move), on the map itself and
+        // with no menu over it: the texts that change (a unit's description in the row of units) would
+        // otherwise slide from the letters that were there
+        int gridX, gridY;
+        bool onMap = GameStateStageScreen() == 9 && GameStateGridPoint((left + right) / 2, (top + bottom) / 2, gridX, gridY) &&
+            (top + bottom) / 2 < kBottomBarTop; // (the bar of gold and its messages lies over the map's last rows)
+        uint32_t frame = g_frameCount + 1, since = frame - g_stepFrame;
+        bool stepNow = g_stepFrame != 0 && since % 4 == 0; // (the steps come one picture in four: this one likely is)
+        auto& before = stepNow ? g_placesStep : g_placesStepBefore;
+        uint32_t k = stepNow ? 0 : since;
+        if (onMap && k < 4 && right - left < 400 && bottom - top < 400)
+        {
+            float bestX = 0, bestY = 0, best = 24 * 24; // farther than that: another thing, or a jump
+            auto [from, to] = before.equal_range(key);
+            for (auto it = from; it != to; ++it)
+            {
+                float dx = it->second.first - left, dy = it->second.second - top, distance = dx * dx + dy * dy;
+                if (distance < best)
+                    best = distance, bestX = dx, bestY = dy;
+            }
+            float share = 1 - k / 4.0f; // how much of the way is still to go
+            if (best < 24 * 24 && (bestX != 0 || bestY != 0))
+                for (auto& vertex : draw.vertices)
+                {
+                    float w = vertex.w != 0 ? vertex.w : 1;
+                    vertex.x += bestX * share * 2 / kHostWidth * w;
+                    vertex.y -= bestY * share * 2 / kHostHeight * w;
+                }
+        }
+    }
+
+    g_statSmoothMicros += Micros() - smoothStart;
+
     // CD_DRAWLOG=<frame>: where each draw of that frame lands on screen.
-    if (g_drawLogFrame != 0 && g_frameCount + 1 == g_drawLogFrame && !draw.vertices.empty())
+    // (CD_DRAWLOG=s<seconds>,<frames>: that many frames in a row)
+    static const char* drawLogCount = getenv("CD_DRAWLOG") ? strchr(getenv("CD_DRAWLOG"), ',') : nullptr;
+    static const uint32_t drawLogFrames = drawLogCount ? uint32_t(atoi(drawLogCount + 1)) : 1;
+    if (g_drawLogFrame != 0 && g_frameCount + 1 >= g_drawLogFrame && g_frameCount + 1 < g_drawLogFrame + drawLogFrames && !draw.vertices.empty())
     {
         float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
         for (auto& vertex : draw.vertices)
@@ -608,7 +683,7 @@ static void Draw(uint32_t initiator, uint32_t indexBase)
             top = y < top ? y : top; bottom = y > bottom ? y : bottom;
         }
         const HostVertex& first = draw.vertices[0];
-        Log("GPU: box %2u: (%.1f,%.1f)-(%.1f,%.1f) %.1fx%.1f colour %.2f %.2f %.2f %.2f tex %08X %ux%u uv %.3f,%.3f", g_drawCount, left, top,
+        Log("GPU: frame %u box %2u: (%.1f,%.1f)-(%.1f,%.1f) %.1fx%.1f colour %.2f %.2f %.2f %.2f tex %08X %ux%u uv %.3f,%.3f", g_frameCount + 1, g_drawCount, left, top,
             right, bottom, right - left, bottom - top, first.r, first.g, first.b, first.a,
             draw.texture.present ? draw.texture.address : 0, draw.texture.width, draw.texture.height, first.u, first.v);
     }
@@ -783,6 +858,24 @@ static void ExecuteType3(uint32_t opcode, uint32_t address, uint32_t count)
         RendererPresent();
         g_statPresentMicros += Micros() - before;
         ++g_frameCount;
+        if (Smooth())
+        {
+            // a step of the game: some draw stands elsewhere than in the frame before
+            bool moved = false;
+            for (size_t i = 0; i < g_placesNow.size() && i < g_placesLast.size() && !moved; i++)
+                moved = g_placesNow[i].key == g_placesLast[i].key &&
+                    (std::fabs(g_placesNow[i].x - g_placesLast[i].x) > 0.05f || std::fabs(g_placesNow[i].y - g_placesLast[i].y) > 0.05f);
+            if (moved)
+            {
+                g_placesStepBefore = std::move(g_placesStep);
+                g_placesStep.clear();
+                for (auto& place : g_placesNow)
+                    g_placesStep.emplace(place.key, std::make_pair(place.x, place.y));
+                g_stepFrame = g_frameCount;
+            }
+            g_placesLast = std::move(g_placesNow);
+            g_placesNow.clear();
+        }
         // CD_MEMDUMP=<frame>: the game's heap (0x40000000-0x50000000) and image (0x82000000-0x84000000) at that frame, in memdump.bin as
         // (address, 4 KB page) pairs of the committed pages, to compare runs (tests).
         // CD_DRAWLOG=s<seconds>: the draws of the frame that many seconds after the first picture
@@ -1019,9 +1112,10 @@ static void VBlankThread()
             uint32_t frames = g_frameCount.load();
             uint32_t delta = frames - lastFrames ? frames - lastFrames : 1;
             lastFrames = frames;
-            Log("GPU: stats: vblank %u, frames %u (+%u), per frame: %u draws, %.1f ms drawing, %.1f ms presenting, %.1f ms idle",
+            Log("GPU: stats: vblank %u, frames %u (+%u), per frame: %u draws, %.1f ms drawing, %.2f ms smoothing, %.1f ms presenting, %.1f ms idle",
                 vblank, frames, delta, g_statDraws.exchange(0) / delta, g_statDrawMicros.exchange(0) / 1000.0 / delta,
-                g_statPresentMicros.exchange(0) / 1000.0 / delta, g_statIdleMicros.exchange(0) / 1000.0 / delta);
+                g_statSmoothMicros.exchange(0) / 1000.0 / delta, g_statPresentMicros.exchange(0) / 1000.0 / delta,
+                g_statIdleMicros.exchange(0) / 1000.0 / delta);
         }
     }
 }

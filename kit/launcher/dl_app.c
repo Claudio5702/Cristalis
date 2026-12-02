@@ -35,7 +35,29 @@ static const char *gpu_check_dir;
 static int bench_secs; // --bench N: N seconds of play, then the frame rate and the sound's gaps
 bool dl_start_done;
 static bool play_now;  // --play: straight into the game, without the setup screen
+static bool direct;    // --direct (3.11, the game's second program, launcher/direct/): as "Play" at once, the
+                       // session first; a game outside DarkLauncher played, then the program closed
 static bool relaunch;  // dl_relaunch: started again once closed
+static void game_quit(bool check);
+static void rec_begin(const DlInput *in); // (3.20, recording play)
+static void rec_end(void);
+static void rec_close(const char *why);
+static bool rec_start(void);
+static void rec_mouse(bool inside, double x, double y, unsigned buttons, int wheel);
+static bool dl_mouse_now(double *x, double *y, unsigned *buttons, int *wheel);
+static const char *rec_path, *replay_path, *hashes_path; // --record, --replay, --frame-hashes (3.20)
+static long long monkey_seed = -1;                       // --monkey
+static bool rec_open, rec_header, rec_ahead; // recording; its header written; frames ran ahead (the picture kept is one of them)
+static int monkey_secs = 60, monkey_still = 30;
+typedef struct {
+  DlInput in[2];
+  float mx, my;           // the mouse as dl_mouse answered (DlGame.mouse_in_game)
+  uint32_t mbuttons;
+  int32_t mwheel;
+  uint8_t minside, digit; // dl_mouse said true; a digit key given before the frame (0 none)
+  uint8_t pad[2];
+} RecFrame;
+static const RecFrame *rec_given; // replaying (or the monkey): this frame's mouse
 bool dl_over;          // the menus over the game (dl_over_start): the window, the picture and the loop are the game's
 bool dl_no_fade;        // --gpu-check: no soft change of page
 bool dl_present_latest; // DlGame.pace_by_game in play: the swap chain shows the newest picture without waiting (dl_gpu.c)
@@ -67,7 +89,7 @@ static char pick_dest[MAX_PATH];
 
 bool dl_pick_files(int kind, const char *dest, void (*done)(int result, const char *dest)) {
 #ifdef __ANDROID__
-  if (pick_done || kind < DL_PICK_FILE || kind > DL_PICK_FOLDER || !dest) return false;
+  if (pick_done || kind < DL_PICK_FILE || kind > DL_PICK_SAVE || !dest) return false; // (DL_PICK_SAVE: DarkLauncher's own, 3.10)
   char dir[MAX_PATH];
   GetModuleFileNameA(NULL, dir, MAX_PATH);
   char *cut = strrchr(dir, DL_SEPC);
@@ -161,6 +183,31 @@ static void settings_follow(void) {
   at = t;
   for (int k = 0; k < setting_n; k++)
     if (saved[k] != *settings[k].value) { settings_save(); return; }
+}
+
+// ---------------------------------------------------------------- time played (3.10)
+// Counted by DarkLauncher while the game is played (not in the menus nor the pause menu, not while it waits
+// behind another window), in seconds in the settings file ("play_time"), moved there once a minute of play
+// and when play stops, so that the file is not written every second. A game that counts its own
+// (DlGame.play_seconds) is told instead.
+static int play_time, play_ms;
+
+static void play_time_follow(bool playing) {
+  static DWORD last;
+  DWORD t = GetTickCount();
+  if (playing && last && t - last < 1000) play_ms += (int)(t - last);
+  last = t;
+  if (play_ms >= 60000 || (!playing && play_ms >= 1000)) {
+    if (play_time < 0x7FFFFFFF - play_ms / 1000) play_time += play_ms / 1000;
+    play_ms %= 1000;
+  }
+}
+
+void dl_play_time_set(int secs) { play_time = secs < 0 ? 0 : secs, play_ms = 0; }
+
+int dl_play_total(void) {
+  if (dl_game->play_seconds) return dl_game->play_seconds();
+  return play_time + play_ms / 1000;
 }
 
 // ---------------------------------------------------------------- safe mode
@@ -503,20 +550,63 @@ void dl_blit(HDC dc, int x, int y, int w, int h) {
   if (dl_cfg.show_fps) dl_draw_fps(dc, x, y, h);
 }
 
-void dl_draw_fps(HDC dc, int x, int y, int h) {
+// The frame rate over the game (show_fps 1), or the detailed counter (2, 3.10): the frame rate, the
+// slowest picture of the last second and the sound waiting, made again once a second (dl_fps_serial).
+int dl_fps_serial, dl_perf_worst, dl_perf_sound = -1;
+static int perf_worst_now;
+
+static HFONT fps_font(int h, int *fh_out) {
   static HFONT f;
-  static int fh;
+  static int fh, lang = -1;
   int want = h / 24 < 10 ? 10 : h / 24;
-  if (want != fh) { if (f) DeleteObject(f); fh = want; f = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Verdana"); }
-  wchar_t t[16];
-  wsprintfW(t, L"%d FPS", dl_fps_shown);
+  if (want != fh || lang != dl_cfg.ui_lang) { if (f) DeleteObject(f); fh = want; lang = dl_cfg.ui_lang; f = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, dl_lang_face() ? dl_lang_face() : L"Verdana"); }
+  *fh_out = fh;
+  return f;
+}
+
+static int fps_lines(wchar_t t[3][64]) {
+  wsprintfW(t[0], L"%d FPS", dl_fps_shown);
+  if (dl_cfg.show_fps < 2) return 1;
+  _snwprintf(t[1], 63, TX(T_PERF_WORST), dl_perf_worst);
+  t[1][63] = 0;
+  if (dl_perf_sound < 0) return 2;
+  _snwprintf(t[2], 63, TX(T_PERF_SOUND), dl_perf_sound);
+  t[2][63] = 0;
+  return 3;
+}
+
+void dl_fps_box(HDC dc, int h, int *w, int *bh) {
+  int fh;
+  HFONT f = fps_font(h, &fh);
+  if (dl_cfg.show_fps < 2) { *w = fh * 6, *bh = fh * 2; return; } // as before 3.10
+  wchar_t t[3][64];
+  int n = fps_lines(t), wide = 0;
+  HGDIOBJ of = SelectObject(dc, f);
+  for (int k = 0; k < n; k++) {
+    SIZE sz;
+    GetTextExtentPoint32W(dc, t[k], lstrlenW(t[k]), &sz);
+    if (sz.cx > wide) wide = sz.cx;
+  }
+  SelectObject(dc, of);
+  *w = wide + fh * 2;
+  *bh = fh * (n * 5 + 2) / 4 + fh / 2;
+}
+
+void dl_draw_fps(HDC dc, int x, int y, int h) {
+  int fh;
+  HFONT f = fps_font(h, &fh);
+  wchar_t t[3][64];
+  int n = fps_lines(t);
   HGDIOBJ of = SelectObject(dc, f);
   SetBkMode(dc, TRANSPARENT);
   SetTextAlign(dc, TA_LEFT | TA_TOP);
-  SetTextColor(dc, RGB(0, 0, 0));
-  TextOutW(dc, x + fh / 2 + 1, y + fh / 3 + 1, t, lstrlenW(t));
-  SetTextColor(dc, RGB(255, 255, 120));
-  TextOutW(dc, x + fh / 2, y + fh / 3, t, lstrlenW(t));
+  for (int k = 0; k < n; k++) {
+    int ty = y + fh / 3 + k * fh * 5 / 4;
+    SetTextColor(dc, RGB(0, 0, 0));
+    TextOutW(dc, x + fh / 2 + 1, ty + 1, t[k], lstrlenW(t[k]));
+    SetTextColor(dc, RGB(255, 255, 120));
+    TextOutW(dc, x + fh / 2, ty, t[k], lstrlenW(t[k]));
+  }
   SelectObject(dc, of);
 }
 
@@ -529,28 +619,56 @@ void dl_picture_size(int w, int h, double aspect) {
   dl_pic_aspect = aspect;
 }
 
-// The game's pictures over its own (DlGame.overlays), colours multiplied by their opacity.
-static int overlays_drawn; // how many, the last time
+// The game's pictures over its own (DlGame.overlays), colours multiplied by their opacity. Each one's
+// bitmap is kept while its DlOverlay.serial (3.41) says its pixels are the same.
+static DlOverlay ov_drawn[DL_MAX_OVERLAYS]; // the last ones drawn
+static int overlays_drawn;                  // how many
+static HBITMAP ov_bmp[DL_MAX_OVERLAYS];     // and their bitmaps, kept
+static int overlays_get(int x, int y, int w, int h, DlOverlay *ov) {
+  memset(ov, 0, DL_MAX_OVERLAYS * sizeof *ov);
+  int n = dl_game->overlays ? dl_game->overlays(x, y, w, h, ov, DL_MAX_OVERLAYS) : 0;
+  return n < 0 ? 0 : n > DL_MAX_OVERLAYS ? DL_MAX_OVERLAYS : n;
+}
 void dl_draw_overlays(HDC dc, int x, int y, int w, int h) {
   DlOverlay ov[DL_MAX_OVERLAYS];
-  int n = dl_game->overlays ? dl_game->overlays(x, y, w, h, ov, DL_MAX_OVERLAYS) : 0;
-  overlays_drawn = n;
-  for (int k = 0; k < n && k < DL_MAX_OVERLAYS; k++) {
-    if (!ov[k].pixels || ov[k].w <= 0 || ov[k].h <= 0) continue;
-    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), ov[k].w, -ov[k].h, 1, 32}};
-    void *bits = NULL;
-    HDC src = CreateCompatibleDC(dc);
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (bmp && bits) {
-      memcpy(bits, ov[k].pixels, (size_t)ov[k].w * ov[k].h * 4);
-      HGDIOBJ old = SelectObject(src, bmp);
-      BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-      AlphaBlend(dc, ov[k].x, ov[k].y, ov[k].w, ov[k].h, src, 0, 0, ov[k].w, ov[k].h, bf);
-      SelectObject(src, old);
+  int n = overlays_get(x, y, w, h, ov);
+  for (int k = 0; k < n; k++) {
+    const DlOverlay *o = &ov[k], *was = &ov_drawn[k];
+    if (!o->pixels || o->w <= 0 || o->h <= 0) continue;
+    bool same = o->serial && was->serial == o->serial && was->pixels == o->pixels && was->w == o->w && was->h == o->h && k < overlays_drawn && ov_bmp[k];
+    if (!same) {
+      if (ov_bmp[k]) DeleteObject(ov_bmp[k]);
+      BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), o->w, -o->h, 1, 32}};
+      void *bits = NULL;
+      ov_bmp[k] = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+      if (ov_bmp[k] && bits) memcpy(bits, o->pixels, (size_t)o->w * o->h * 4);
+      else if (ov_bmp[k]) DeleteObject(ov_bmp[k]), ov_bmp[k] = NULL;
     }
-    if (bmp) DeleteObject(bmp);
+    if (!ov_bmp[k]) continue;
+    HDC src = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(src, ov_bmp[k]);
+    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    AlphaBlend(dc, o->x, o->y, o->w, o->h, src, 0, 0, o->w, o->h, bf);
+    SelectObject(src, old);
     DeleteDC(src);
   }
+  memcpy(ov_drawn, ov, sizeof ov_drawn);
+  overlays_drawn = n;
+}
+
+// The overlays the game would give now are the ones drawn last, each with a serial (3.41): the window
+// need not be drawn again for them.
+static bool overlays_same(int x, int y, int w, int h) {
+  if (!overlays_drawn) return true;
+  for (int k = 0; k < overlays_drawn; k++)
+    if (ov_drawn[k].pixels && !ov_drawn[k].serial) return false;
+  DlOverlay ov[DL_MAX_OVERLAYS];
+  if (overlays_get(x, y, w, h, ov) != overlays_drawn) return false;
+  for (int k = 0; k < overlays_drawn; k++) {
+    const DlOverlay *a = &ov[k], *b = &ov_drawn[k];
+    if (a->pixels != b->pixels || a->x != b->x || a->y != b->y || a->w != b->w || a->h != b->h || a->serial != b->serial) return false;
+  }
+  return true;
 }
 
 int dl_screen_hz(void) {
@@ -589,6 +707,9 @@ static void present(HDC dc) {
   HBRUSH black = GetStockObject(BLACK_BRUSH);
   if (ox > 0) { RECT l = {0, 0, ox, ch}, r = {ox + w, 0, cw, ch}; FillRect(dc, &l, black); FillRect(dc, &r, black); }
   if (oy > 0) { RECT t = {0, 0, cw, oy}, b = {0, oy + h, cw, ch}; FillRect(dc, &t, black); FillRect(dc, &b, black); }
+#ifdef __ANDROID__
+  if (dl_touch_pad_shown()) dl_touch_pad_draw(dc, cw, ch); // the pad on the touch screen (3.10)
+#endif
 }
 
 // In play through GDI: false when the window already shows what present() would draw (the same picture,
@@ -603,10 +724,15 @@ static bool present_needed(void) {
   static double aspect;
   RECT rc;
   GetClientRect(dl_hwnd, &rc);
-  bool now_over = dl_note_now() || dl_toast_now() || overlays_drawn > 0; // (and one more time once they go)
-  bool need = present_stale || serial != dl_pic_serial || rc.right != cw || rc.bottom != ch || aspect != dl_pic_aspect || over || now_over || (dl_cfg.show_fps && fps != dl_fps_shown);
-  serial = dl_pic_serial, fps = dl_fps_shown, cw = rc.right, ch = rc.bottom, over = now_over, aspect = dl_pic_aspect;
+  int fw, fh;
+  dl_fit(rc.right, rc.bottom, dl_cfg.integer_scale, &fw, &fh);
+  bool now_over = dl_note_now() || dl_toast_now() || !overlays_same((rc.right - fw) / 2, (rc.bottom - fh) / 2, fw, fh); // (and once more when they go)
+  bool need = present_stale || serial != dl_pic_serial || rc.right != cw || rc.bottom != ch || aspect != dl_pic_aspect || over || now_over || (dl_cfg.show_fps && fps != dl_fps_serial);
+  serial = dl_pic_serial, fps = dl_fps_serial, cw = rc.right, ch = rc.bottom, over = now_over, aspect = dl_pic_aspect;
   present_stale = false;
+#ifdef __ANDROID__
+  if (dl_touch_pad_shown()) need = true; // (its buttons lit as the fingers press them)
+#endif
   return need;
 }
 
@@ -673,11 +799,28 @@ static DWORD mouse_moved;                 // GetTickCount() of the last real mov
 bool dl_mouse(double *x, double *y, unsigned *buttons, int *wheel) {
   if (buttons) *buttons = 0;
   if (wheel) *wheel = 0;
+  if (rec_given) { // (3.20) a replay or the monkey: the mouse of the record (the wheel once a frame)
+    static const RecFrame *told;
+    if (!rec_given->minside) return false;
+    if (x) *x = rec_given->mx;
+    if (y) *y = rec_given->my;
+    if (buttons) *buttons = rec_given->mbuttons;
+    if (wheel) *wheel = told == rec_given ? 0 : rec_given->mwheel;
+    told = rec_given;
+    return true;
+  }
+  bool got = dl_mouse_now(x, y, buttons, wheel);
+  rec_mouse(got, x ? *x : 0, y ? *y : 0, buttons ? *buttons : 0, wheel ? *wheel : 0);
+  return got;
+}
+
+// dl_mouse for the player's own mouse
+static bool dl_mouse_now(double *x, double *y, unsigned *buttons, int *wheel) {
   bool ahead = dl_running_ahead();
   int notches = ahead ? 0 : mouse_wheel;
   unsigned tapped = mouse_tapped;
   if (!ahead) mouse_wheel = 0, mouse_tapped = 0;
-  if (dl_mode != M_GAME || !mouse_inside || GetForegroundWindow() != dl_hwnd || dl_pic_w <= 0 || dl_pic_h <= 0) return false;
+  if (dl_mode != M_GAME || !mouse_inside || !dl_in_front() || dl_pic_w <= 0 || dl_pic_h <= 0) return false;
   RECT rc;
   GetClientRect(dl_hwnd, &rc);
   int w, h;
@@ -714,7 +857,7 @@ static void mouse_button(unsigned bit, bool down) {
 // Each turn of the loop: a game played with the mouse hides the pointer after three seconds without a
 // move, in play; and the buttons are let go when the window is no longer in front.
 static void mouse_follow(void) {
-  if (GetForegroundWindow() != dl_hwnd) mouse_buttons = 0, mouse_tapped = 0, mouse_wheel = 0;
+  if (!dl_in_front()) mouse_buttons = 0, mouse_tapped = 0, mouse_wheel = 0;
   if (dl_game->mouse_in_game && dl_mode == M_GAME && GetTickCount() - mouse_moved > 3000) dl_pointer_hide(true);
 }
 
@@ -810,6 +953,7 @@ static void play_outside(void) {
   dl_input_release();
   dl_menu_reread(); // the lists, as the game left their files
   if (!ok) dl_note(TX(T_M_PLAY_FAIL));
+  else if (direct) dl_running = false; // started to play only: nothing else to show
   dl_dirty = true;
 }
 
@@ -840,6 +984,7 @@ void dl_menu_open(void) {
 }
 
 void dl_restart(void) {
+  dl_rec_break("Restart"); // (3.20) a recording ends: the game starts again
   if (dl_game->reset) dl_game->reset();
   if (dl_started) dl_play();
 }
@@ -894,6 +1039,11 @@ static WAVEHDR wave_hdr[ABUF_COUNT];
 static s16 wave_data[ABUF_COUNT][ABUF_FRAMES * 2];
 static s16 ring[RING * 2];
 static int audio_stretch; // sample frames added to each picture's (the screen sets the pace and the sound runs short)
+// The sound waiting too long in play (3.02, seen in Cristalis: a game giving 2 % more sound than its
+// time made it lag 0.9 s within a minute): each picture's sound a little shorter, per thousand of its
+// sample frames, read by linear interpolation; 0 leaves it as it is, to the sample.
+static int audio_trim;
+static long long audio_trimmed; // sample frames left out so far (DlGame.log)
 static int ring_rd, ring_n;
 
 static void audio_init(void) {
@@ -915,7 +1065,28 @@ static void audio_init(void) {
   }
 }
 
+static void audio_put(int l, int r) {
+  if (ring_n == RING) { ring_rd = (ring_rd + 1) % RING; ring_n--; } // too far ahead: the oldest goes
+  int at = (ring_rd + ring_n) % RING;
+  ring[at * 2] = (s16)l;
+  ring[at * 2 + 1] = (s16)r;
+  ring_n++;
+}
+
 static void audio_add(const s16 *s, int n) {
+  if (audio_trim > 0 && n > 16) { // m of the n sample frames, each read between two of them
+    static int rest; // the thousandths carried from one picture to the next
+    int cut = (n * audio_trim + rest) / 1000;
+    rest = (n * audio_trim + rest) % 1000;
+    int m = n - cut;
+    for (int j = 0; j < m; j++) {
+      long long pos = (long long)j * (n - 1) * 1024 / (m - 1); // in 1/1024 of a sample frame
+      int i = (int)(pos >> 10), f = (int)(pos & 1023), i2 = i + 1 < n ? i + 1 : i;
+      audio_put((s[i * 2] * (1024 - f) + s[i2 * 2] * f) >> 10, (s[i * 2 + 1] * (1024 - f) + s[i2 * 2 + 1] * f) >> 10);
+    }
+    audio_trimmed += cut;
+    return;
+  }
   for (int k = 0; k < n + audio_stretch; k++) {
     int j = k < n ? k : n - 1; // stretched: the last sample frame again
     if (ring_n == RING) { ring_rd = (ring_rd + 1) % RING; ring_n--; } // too far ahead: the oldest goes
@@ -943,6 +1114,7 @@ static void diag_follow(bool play, int queued, bool pace, bool by_game, int step
   static DWORD since, next;
   static bool was_play, counted, told;
   static int gaps_at;
+  static long long trimmed_at;
   DWORD t = GetTickCount();
   if (!play) { was_play = false; return; }
   if (!was_play) { was_play = true; counted = false; since = t; next = t + 5000; }
@@ -956,12 +1128,18 @@ static void diag_follow(bool play, int queued, bool pace, bool by_game, int step
   char line[400];
   snprintf(line, sizeof line,
            "DarkLauncher %s: %s%d pictures a second, sound waiting %d ms (%s, %d gaps%s), screen %d Hz, sync %s, tearing %s, %s, "
-           "smooth motion %d, pace by %s, run-ahead %d of %d, drawing %s, picture %dx%d%s",
+           "smooth motion %d, pace by %s, run-ahead %d of %d, drawing %s, picture %dx%d%s, sound shortened by %d ms",
            DL_VERSION, first ? "play, " : "", dl_fps_shown, sound_ms, wave_out ? "device" : "no sound", gaps - gaps_at, " since the last line",
            dl_screen_hz(), dl_cfg.vsync ? "on" : "off", dl_gpu_tearing() ? "allowed" : "no", dl_cfg.fullscreen || dl_console ? "full screen" : "window",
            steps, by_game ? "the game" : pace ? "the sound" : steps > 1 ? "the screen" : "the clock", ahead_use_now(), dl_cfg.ahead,
-           dl_gpu_ready() ? "graphics card" : "processor (GDI)", dl_pic_w, dl_pic_h, dl_pic_shared ? " (shared)" : "");
+           dl_gpu_ready() ? "graphics card" : "processor (GDI)", dl_pic_w, dl_pic_h, dl_pic_shared ? " (shared)" : "",
+           (int)((audio_trimmed - trimmed_at) * 1000 / rate));
   gaps_at = gaps;
+  trimmed_at = audio_trimmed;
+  dl_log(line);
+}
+
+void dl_log(const char *line) {
   if (dl_game->log) dl_game->log(line);
   else fprintf(stderr, "%s\n", line);
 }
@@ -1096,7 +1274,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_MOUSELEAVE:
-      mouse_inside = false;
+      if (!dl_test_front()) mouse_inside = false; // (the tests: the real pointer is elsewhere, Windows says it left)
       return 0;
     case WM_LBUTTONUP:
       mouse_button(1, false);
@@ -1949,12 +2127,21 @@ static int play_frame(const DlInput *in, s16 *audio, int audio_max, int want) {
     if (more) ahead_state = more, ahead_cap = size;
     else size = 0;
   }
-  if (!size) return dl_frame(in, audio, audio_max);
+  bool rec = dl_mode == M_GAME && dl_started; // (3.20) the frames taken for good in play, with --record
+  if (!size) {
+    if (rec) rec_begin(in);
+    int n = dl_frame(in, audio, audio_max);
+    if (rec) rec_end();
+    return n;
+  }
   int ahead = ahead_use(want);
   LARGE_INTEGER t0, t1, f;
   QueryPerformanceCounter(&t0);
   pic_unused = ahead > 0;
+  if (rec) rec_begin(in);
   int n = dl_frame(in, audio, audio_max);
+  if (rec) rec_end();
+  if (ahead > 0 && rec && rec_open) rec_ahead = true;
   if (ahead > 0) {
     static s16 silent[8192];
     dl_game->state_to_mem(ahead_state);
@@ -1971,6 +2158,231 @@ static int play_frame(const DlInput *in, s16 *audio, int audio_max, int want) {
   QueryPerformanceFrequency(&f);
   ahead_cost((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart);
   return n;
+}
+
+// ---------------------------------------------------------------- recording and replaying play (3.20)
+// --record <file>: straight into play (no session taken up), each frame taken for good written: the
+// players' input, the mouse as dl_mouse answered the game, a digit key (dl_digits) given before it; at
+// the start the game's state if it can copy it (DlGame.state_to_mem), so that a replay starts from the
+// same point. Loading a state, rewinding or "Restart" ends the recording (the game's state then comes
+// from elsewhere). At the close: "record: frames N, picture P, state S".
+// --replay <file>: no window, as fast as the computer goes, the frames given again, then "replay:
+// frames N, picture P, state S"; the same P and S as the record's when the game depends only on its
+// input. --frame-hashes <file>: each frame's picture's fingerprint, one a line, to find the first that
+// differs. --monkey <seed> [--monkey-secs N] [--monkey-still S]: N seconds of play (60) at random, no
+// window, as fast as the computer goes, to find crashes and freezes; "frozen" when the picture stays the
+// same S seconds (30); with --record, the run is kept to be replayed. Nothing of the player's is saved by
+// DarkLauncher in a replay or a monkey's run (dl_checking), and no achievement unlocks.
+static FILE *rec_file;
+static long long rec_frames;
+static RecFrame rec_now;          // the frame being recorded
+static int rec_digit;             // a digit key given since the last frame
+static bool rec_mouse_taken;      // dl_mouse answered once this frame (what the record keeps)
+
+// a fingerprint of n bytes, eight at a time (a 4K picture in a few milliseconds)
+static uint64_t bytes_hash(const void *data, size_t n) {
+  uint64_t h = 1469598103934665603ULL, w;
+  const u8 *p = data;
+  size_t k = 0;
+  for (; k + 8 <= n; k += 8) { memcpy(&w, p + k, 8); h = (h ^ w) * 0x100000001B3ULL; h ^= h >> 29; }
+  for (; k < n; k++) h = (h ^ p[k]) * 0x100000001B3ULL;
+  return h ^ n;
+}
+
+static uint64_t pic_hash(void) {
+  if (dl_pic_shared) dl_pic_fetch();
+  return bytes_hash(dl_pic, (size_t)dl_pic_w * dl_pic_h * 4) ^ (uint64_t)dl_pic_w << 32 ^ (uint64_t)dl_pic_h;
+}
+
+// the game's state's fingerprint, as text ("none" when it cannot copy it)
+static void state_hash(char *out, size_t max) {
+  size_t size = dl_game->state_size && dl_game->state_to_mem ? dl_game->state_size() : 0;
+  u8 *buf = size ? malloc(size) : NULL;
+  if (!buf) { snprintf(out, max, "none"); return; }
+  dl_game->state_to_mem(buf);
+  uint64_t h = bytes_hash(buf, size);
+  free(buf);
+  snprintf(out, max, "%016llx", (unsigned long long)h);
+}
+
+void dl_rec_digit(int digit) { if (rec_open) rec_digit = digit; }
+
+// a frame taken for good begins (its input) and ends (written, with what dl_mouse answered)
+static void rec_begin(const DlInput *in) {
+  if (!rec_open) return;
+  if (!rec_header) { // the header and the state at the first frame
+    size_t size = dl_game->state_size && dl_game->state_to_mem ? dl_game->state_size() : 0;
+    u8 *buf = size ? malloc(size) : NULL;
+    if (!buf) size = 0;
+    else dl_game->state_to_mem(buf);
+    static char enh_values[2048]; // (3.31) the enhancements' values: a replay gives them back
+    int enh_count = dl_enh_line(enh_values, sizeof enh_values);
+    fprintf(rec_file, "DLREC 1 %s %s %s players=%d frame=%u state=%zu enh=%d\n", FILE_STEM, DL_VERSION,
+            dl_game->version ? dl_game->version : "-", dl_game->players == 2 ? 2 : 1, (unsigned)sizeof(RecFrame), size, enh_count > 0);
+    if (enh_count > 0) fprintf(rec_file, "ENH %s\n", enh_values);
+    if (size) fwrite(buf, 1, size, rec_file);
+    free(buf);
+    rec_header = true;
+  }
+  memset(&rec_now, 0, sizeof rec_now);
+  rec_now.in[0] = in[0];
+  if (dl_game->players == 2) rec_now.in[1] = in[1];
+  rec_now.digit = (uint8_t)rec_digit;
+  rec_digit = 0;
+  rec_mouse_taken = false;
+}
+static void rec_end(void) {
+  if (!rec_open) return;
+  fwrite(&rec_now, sizeof rec_now, 1, rec_file);
+  rec_frames++;
+}
+
+// what dl_mouse answered the game this frame (the first answer; a recording keeps it)
+static void rec_mouse(bool inside, double x, double y, unsigned buttons, int wheel) {
+  if (!rec_open || rec_mouse_taken) return;
+  rec_mouse_taken = true;
+  rec_now.minside = inside;
+  rec_now.mx = (float)x, rec_now.my = (float)y;
+  rec_now.mbuttons = buttons;
+  rec_now.mwheel = wheel;
+}
+
+// the recording ends: why (NULL: the program closes), and its summary
+static void rec_close(const char *why) {
+  if (!rec_open) return;
+  rec_open = false;
+  fclose(rec_file);
+  rec_file = NULL;
+  char st[32], pic[40];
+  state_hash(st, sizeof st);
+  if (rec_ahead) snprintf(pic, sizeof pic, "(run ahead)"); // the state is the proof then
+  else snprintf(pic, sizeof pic, "%016llx", (unsigned long long)pic_hash());
+  printf("record: frames %lld, picture %s, state %s%s%s\n", rec_frames, pic, st, why ? "; stopped: " : "", why ? why : "");
+  fflush(stdout);
+}
+void dl_rec_break(const char *why) { if (rec_open && rec_header) rec_close(why); }
+
+static bool rec_start(void) {
+  rec_file = fopen(rec_path, "wb");
+  if (!rec_file) { printf("record: cannot write %s\n", rec_path); fflush(stdout); return false; }
+  rec_open = true;
+  return true;
+}
+
+// The monkey's buttons: a direction held a while, buttons tapped (A most, Start and Select seldom), the
+// sticks with the direction (DlGame.analog), the second player the same way; the mouse and the digits
+// now and then for a game that takes them.
+static uint64_t mk_s = 88172645463325252ULL;
+static u32 mk_rand(void) { mk_s ^= mk_s << 13; mk_s ^= mk_s >> 7; mk_s ^= mk_s << 17; return (u32)(mk_s >> 16); }
+static void monkey_input(DlInput *in, int player) {
+  static u32 dir[2], held[2];
+  static int dir_left[2], btn_left[2];
+  static const u32 dirs[] = {0, DL_UP, DL_DOWN, DL_LEFT, DL_RIGHT, DL_UP | DL_LEFT, DL_UP | DL_RIGHT, DL_DOWN | DL_LEFT, DL_DOWN | DL_RIGHT};
+  if (dir_left[player]-- <= 0) { dir[player] = dirs[mk_rand() % 9]; dir_left[player] = 10 + (int)(mk_rand() % 50); }
+  if (btn_left[player]-- <= 0) {
+    if (held[player]) held[player] = 0; // let go a while after each press
+    else {
+      u32 r = mk_rand() % 1000;
+      held[player] = r < 400 ? DL_A : r < 650 ? DL_B : r < 730 ? DL_X : r < 810 ? DL_Y : r < 870 ? DL_L : r < 930 ? DL_R
+                   : r < 950 ? DL_START : r < 960 ? DL_SELECT : r < 975 && dl_game->extra_buttons ? (DL_L2 << (mk_rand() % 4)) & dl_game->extra_buttons : 0;
+    }
+    btn_left[player] = 2 + (int)(mk_rand() % 7);
+  }
+  in->buttons = dir[player] | held[player];
+  if (dl_game->analog) {
+    in->lx = (int16_t)(dir[player] & DL_LEFT ? -24000 : dir[player] & DL_RIGHT ? 24000 : 0);
+    in->ly = (int16_t)(dir[player] & DL_DOWN ? -24000 : dir[player] & DL_UP ? 24000 : 0);
+    in->rx = in->ry = 0;
+  }
+}
+
+// --replay and --monkey: the frames one after the other without the window, then the summary. 0 when
+// it went through (a monkey's run without a freeze), 3 frozen, 1 a file that cannot be used.
+static int replay_run(void) {
+  static s16 audio[1 << 16];
+  FILE *f = NULL;
+  u8 *state = NULL;
+  size_t state_n = 0;
+  if (replay_path) {
+    f = fopen(replay_path, "rb");
+    char line[512], stem[128], dlv[32], gv[64];
+    int players = 0;
+    unsigned fsize = 0;
+    if (!f || !fgets(line, sizeof line, f) ||
+        sscanf(line, "DLREC 1 %127s %31s %63s players=%d frame=%u state=%zu", stem, dlv, gv, &players, &fsize, &state_n) != 6) {
+      printf("replay: %s is not a recording\n", replay_path);
+      if (f) fclose(f);
+      return 1;
+    }
+    const char *has_enh = strstr(line, " enh=");
+    if (has_enh && atoi(has_enh + 5) > 0) { // (3.31) the enhancements as they were recorded
+      static char enh_line[2048];
+      if (!fgets(enh_line, sizeof enh_line, f) || strncmp(enh_line, "ENH ", 4)) { printf("replay: %s is not a recording\n", replay_path); fclose(f); return 1; }
+      dl_enh_apply(enh_line + 4);
+    }
+    if (strcmp(stem, FILE_STEM) || fsize != sizeof(RecFrame)) {
+      printf("replay: %s was recorded by %s (DarkLauncher %s), not by this program\n", replay_path, stem, dlv);
+      fclose(f);
+      return 1;
+    }
+    size_t have = dl_game->state_size && dl_game->state_from_mem ? dl_game->state_size() : 0;
+    if (state_n && state_n != have) { printf("replay: its state has %zu bytes, the game's %zu\n", state_n, have); fclose(f); return 1; }
+    state = state_n ? malloc(state_n) : NULL;
+    if (state_n && (!state || fread(state, 1, state_n, f) != state_n)) { printf("replay: its state cannot be read\n"); free(state); fclose(f); return 1; }
+  }
+  if (monkey_seed >= 0) mk_s = (uint64_t)monkey_seed * 0x9E3779B97F4A7C15ULL + 1;
+  if (rec_path && !rec_start()) { if (f) fclose(f); free(state); return 1; }
+  if (!dl_state_taken && dl_game->begin) dl_game->begin();
+  dl_started = true;
+  dl_mode = M_GAME;
+  if (state) dl_game->state_from_mem(state);
+  free(state);
+  FILE *hf = hashes_path ? fopen(hashes_path, "w") : NULL;
+  double fps = dl_game->fps > 0 ? dl_game->fps : 60;
+  long long total = monkey_seed >= 0 ? (long long)(monkey_secs * fps) : -1, n = 0, still = 0, longest = 0, longest_at = 0;
+  uint64_t last = 0;
+  RecFrame r;
+  for (;;) {
+    if (f) { if (fread(&r, sizeof r, 1, f) != 1) break; }
+    else {
+      if (n >= total) break;
+      memset(&r, 0, sizeof r);
+      monkey_input(&r.in[0], 0);
+      if (dl_game->players == 2) monkey_input(&r.in[1], 1);
+      if (dl_game->mouse_in_game) {
+        r.minside = 1;
+        r.mx = (float)(mk_rand() % (unsigned)(dl_pic_w > 0 ? dl_pic_w : 1)), r.my = (float)(mk_rand() % (unsigned)(dl_pic_h > 0 ? dl_pic_h : 1));
+        r.mbuttons = mk_rand() % 20 == 0 ? 1u << (mk_rand() % 2) : 0;
+      }
+      r.digit = (uint8_t)(mk_rand() % 200 == 0 ? 1 + mk_rand() % 9 : 0);
+    }
+    rec_given = &r;
+    if (r.digit) dl_digit_fire(r.digit);
+    rec_digit = r.digit;
+    rec_begin(r.in);
+    if (rec_open) rec_now = r; // (the monkey's mouse and digit too: dl_mouse answers from r, not the player's)
+    dl_frame(r.in, audio, (int)(sizeof audio / sizeof audio[0] / 2));
+    rec_end();
+    n++;
+    uint64_t h = pic_hash();
+    if (hf) fprintf(hf, "%lld %016llx\n", n, (unsigned long long)h);
+    if (n > 1 && h == last) { if (++still > longest) longest = still, longest_at = n - still; }
+    else still = 0;
+    last = h;
+  }
+  rec_given = NULL;
+  if (f) fclose(f);
+  if (hf) fclose(hf);
+  char st[32];
+  state_hash(st, sizeof st);
+  bool frozen = monkey_seed >= 0 && longest / fps >= monkey_still;
+  if (monkey_seed >= 0)
+    printf("monkey: frames %lld (%.0f s of play), picture %016llx, state %s, longest still picture %.1f s from frame %lld%s\n",
+           n, n / fps, (unsigned long long)last, st, longest / fps, longest_at, frozen ? ": frozen" : "");
+  else printf("replay: frames %lld, picture %016llx, state %s\n", n, (unsigned long long)last, st);
+  fflush(stdout);
+  rec_close(NULL);
+  return frozen ? 3 : 0;
 }
 
 // ---------------------------------------------------------------- using the computer lightly
@@ -2057,7 +2469,7 @@ static int gpu_check(void) {
   dl_toast_sample(); // over the game's pictures, when it has achievements
   static const struct { const char *name; int mode, page, smooth, scan, crt, fps; } shots[] = {
       {"menu", M_SIDE, -1, 0, 0, 0, 0},     {"image_page", M_PAGE, DL_PAGE_IMAGE, 0, 0, 0, 0}, {"game_sharp", M_GAME, -1, 0, 0, 0, 1},
-      {"game_smooth", M_GAME, -1, 1, 0, 0, 0}, {"game_edges", M_GAME, -1, 2, 0, 0, 0},       {"game_xbr", M_GAME, -1, 3, 0, 0, 0},
+      {"game_smooth", M_GAME, -1, 1, 0, 0, 2}, {"game_edges", M_GAME, -1, 2, 0, 0, 0},       {"game_xbr", M_GAME, -1, 3, 0, 0, 0},
       {"game_scanlines", M_GAME, -1, 0, 3, 0, 0},
       {"game_crt_flat", M_GAME, -1, 0, 0, 1, 0}, {"game_crt_curved", M_GAME, -1, 0, 0, 2, 0}, {"try", M_TRY, -1, 0, 0, 0, 1},
       {"pause", M_PAUSE, -1, 0, 0, 0, 0},
@@ -2074,7 +2486,7 @@ static int gpu_check(void) {
     dl_cfg.scanlines = shots[k].scan;
     dl_cfg.crt = shots[k].crt;
     dl_cfg.show_fps = shots[k].fps;
-    dl_fps_shown = 60;
+    dl_fps_shown = 60, dl_perf_worst = 17, dl_perf_sound = 45, dl_fps_serial++; // (game_smooth: the detailed counter, 3.10)
     snprintf(dl_shot_path, sizeof dl_shot_path, "%s" DL_SEP "gpu_%s.png", gpu_check_dir, shots[k].name);
     dl_shot_ok = false;
     bool shown = dl_gpu_show(true, false);
@@ -2099,14 +2511,24 @@ static int prepare(const DlGame *game, int argc, char **argv) {
   if (slash) slash[1] = 0;
   snprintf(ini_path, sizeof ini_path, "%s" FILE_STEM ".ini", dl_base_dir);
   bool version = false;
+  const char *export_to = NULL, *import_from = NULL;
   for (int k = 1; k < argc; k++) {
     if (!strcmp(argv[k], "--ui-audit") && k + 1 < argc) dl_audit_dir = argv[++k];
     else if (!strcmp(argv[k], "--gpu-check") && k + 1 < argc) gpu_check_dir = argv[++k];
     else if (!strcmp(argv[k], "--bench") && k + 1 < argc) bench_secs = atoi(argv[++k]);
     else if (!strcmp(argv[k], "--all-games")) dl_all_games = true;
     else if (!strcmp(argv[k], "--play")) play_now = true;
+    else if (!strcmp(argv[k], "--direct")) play_now = direct = true;
+    else if (!strcmp(argv[k], "--record") && k + 1 < argc) rec_path = argv[++k], play_now = true; // (3.20) straight into play, recorded
+    else if (!strcmp(argv[k], "--replay") && k + 1 < argc) replay_path = argv[++k];               // (3.20) a recording played again, no window
+    else if (!strcmp(argv[k], "--frame-hashes") && k + 1 < argc) hashes_path = argv[++k];
+    else if (!strcmp(argv[k], "--monkey") && k + 1 < argc) monkey_seed = atoll(argv[++k]);         // (3.20) play at random, no window
+    else if (!strcmp(argv[k], "--monkey-secs") && k + 1 < argc) monkey_secs = atoi(argv[++k]);
+    else if (!strcmp(argv[k], "--monkey-still") && k + 1 < argc) monkey_still = atoi(argv[++k]);
     else if (!strcmp(argv[k], "--nomouse")) dl_no_mouse = true;
     else if (!strcmp(argv[k], "--version")) version = true;
+    else if (!strcmp(argv[k], "--export-saves") && k + 1 < argc) export_to = argv[++k];   // (3.10) the saves into that .zip, then nothing else
+    else if (!strcmp(argv[k], "--import-saves") && k + 1 < argc) import_from = argv[++k]; // (3.10) that .zip's saves here, then nothing else
     else if (!strcmp(argv[k], "--ini") && k + 1 < argc) snprintf(ini_path, sizeof ini_path, "%s", argv[++k]);
   }
   // the folders of the reports made when missing (the folder itself only, not its parents)
@@ -2148,7 +2570,7 @@ static int prepare(const DlGame *game, int argc, char **argv) {
   add_setting("integer_scale", &dl_cfg.integer_scale, 0, 1, 1);
   add_setting("smooth", &dl_cfg.smooth, 0, 3, 1); // 3: xBR (2.65)
   add_setting("scanlines", &dl_cfg.scanlines, 0, 4, 1);
-  add_setting("show_fps", &dl_cfg.show_fps, 0, 1, 1);
+  add_setting("show_fps", &dl_cfg.show_fps, 0, 2, 1); // 2: detailed (3.10)
   add_setting("gpu", &dl_cfg.gpu, 0, 1, 1);
   add_setting("crt", &dl_cfg.crt, 0, 2, 1);
   add_setting("hdr", &dl_cfg.hdr, 0, 4, 1);
@@ -2170,6 +2592,7 @@ static int prepare(const DlGame *game, int argc, char **argv) {
   add_setting("a11y_still", &dl_cfg.still, 0, 1, 0);
   add_setting("a11y_big_help", &dl_cfg.big_help, 0, 1, 0);
   add_setting("news_seen", &dl_news_seen, 0, 0x7FFFFFFF, 0);
+  if (!game->play_seconds) add_setting("play_time", &play_time, 0, 0x7FFFFFFF, 0); // kept by "Defaults"
   add_setting("win_x", &dl_cfg.win_x, -32000, 32000, 0);
   add_setting("win_y", &dl_cfg.win_y, -32000, 32000, 0);
   add_setting("win_w", &dl_cfg.win_w, 0, 32000, 0);
@@ -2185,6 +2608,13 @@ static int prepare(const DlGame *game, int argc, char **argv) {
   dl_start_values();
   if (!dl_lang_ok(dl_cfg.ui_lang)) dl_cfg.ui_lang = dl_lang_default(); // a language this game's texts do not have
   for (int k = 0; k < setting_n; k++) saved[k] = *settings[k].value; // as read: nothing to write yet
+  if (export_to || import_from) { // the saves taken elsewhere from the command line (3.10): done, then the end
+    int code = export_to ? dl_saves_export_to(export_to) : dl_saves_import_from(import_from);
+    if (import_from && !code) settings_save(); // (the time played that came with them)
+    printf("%s saves: %s\n", export_to ? "export" : "import", code ? "failed" : "ok");
+    fflush(stdout);
+    return code;
+  }
   start_crashed = !dl_audit_dir && !gpu_check_dir && !bench_secs && last_run_failed();
   if (start_crashed) { report_write(); safe_start(); }
   if (!dl_audit_dir && !gpu_check_dir && !bench_secs) {
@@ -2210,6 +2640,7 @@ static void first_page(void) {
   else if (start_back[0] && dl_menu_back(start_back)) {}
   else if (first_start && !bench_secs && !play_now) dl_welcome_open();
   else if (!bench_secs && !play_now) dl_news_open();
+  else if (direct) { if (!dl_session_resume()) dl_play(); } // as "Play": the session first
   else if (bench_secs || play_now) dl_play();
 }
 
@@ -2310,15 +2741,27 @@ int dl_run(const DlGame *game, int argc, char **argv) {
     static s16 tmp[8192];
     if (game->frame) dl_frame((DlInput[2]){{0}}, tmp, 4096);
     ShowWindow(dl_hwnd, SW_SHOWNOACTIVATE);
-    return dl_audit();
+    int issues = dl_audit();
+    game_quit(true);
+    return issues;
+  }
+  if (replay_path || monkey_seed >= 0) { // (3.20) the window never shown, nothing saved
+    if (game->start && !game->start()) return 1;
+    dl_start_done = true;
+    int r = replay_run();
+    game_quit(true);
+    return r;
   }
   if (gpu_check_dir) { // nothing is saved
     if (game->start && !game->start()) return 1;
     dl_start_done = true;
-    return gpu_check();
+    int failed = gpu_check();
+    game_quit(true);
+    return failed;
   }
   if (bench_secs && DL_OUTSIDE) { printf("bench: the game runs outside DarkLauncher: nothing to measure\n"); return 0; }
   if (!bench_secs) { run_mark_write(); crash_before = SetUnhandledExceptionFilter(crash_filter); } // the marker is removed when the program closes normally
+  if (rec_path) rec_start(); // (3.20) --record: its header comes with the first frame of play
   if (dl_cfg.gpu) dl_gpu_prepare(); // the shaders, on a second thread; GDI shows the first pictures
   ShowWindow(dl_hwnd, SW_SHOW);
   bool want_full = dl_cfg.fullscreen || dl_console, forced = dl_console && !dl_cfg.fullscreen;
@@ -2346,6 +2789,7 @@ int dl_run(const DlGame *game, int argc, char **argv) {
   u32 bench_shown = 0;
   s16 *audio = audio_max ? malloc((size_t)audio_max * 4) : NULL;
   u32 bench_frames = 0, bench_gaps = 0, bench_new = 0; // bench_new: the pictures that were not the last one again (dl_picture_same)
+  u32 bench_turbo = 0, bench_rewind = 0;                // pictures made in fast forward, rewind steps taken
   if (!bench_secs) dl_online_start();
   first_page();
   LARGE_INTEGER bench_t0, menu_next = {0}; // menu_next: when the sky behind the setup screen moves next
@@ -2363,6 +2807,8 @@ int dl_run(const DlGame *game, int argc, char **argv) {
                bench_frames / t, bench_gaps, bench_new, bench_new / t);
         if (by_game) printf(", shown %u (%.2f per second, the screen %d Hz)", bench_shown, bench_shown / t, dl_screen_hz());
         if (ahead_want > 0) printf(", run-ahead %d of %d (lowered %d, raised %d)", ahead_level, ahead_want, ahead_lowered, ahead_raised);
+        if (bench_turbo) printf(", fast forward %u pictures", bench_turbo);
+        if (bench_rewind) printf(", rewind %u steps", bench_rewind);
         printf("\n");
         if (prof_on) prof_print(bench_frames, prof_thread_ms() - prof_start);
         break;
@@ -2401,8 +2847,10 @@ int dl_run(const DlGame *game, int argc, char **argv) {
     if (!bench_secs) settings_follow();
     prof(PR_FOLLOW);
     // rewind: its key held while playing goes back, a step every 90 ms
-    if (dl_mode == M_GAME && dl_started && dl_rewind_ok() && GetForegroundWindow() == dl_hwnd && GetAsyncKeyState(dl_hot_vk[HK_REWIND]) < 0) {
-      if (dl_rewind_step() && !(dl_gpu_ready() && dl_gpu_show(false, false))) {
+    if (dl_mode == M_GAME && dl_started && dl_rewind_ok() && dl_in_front() && dl_key_held(dl_hot_vk[HK_REWIND])) {
+      bool stepped = dl_rewind_step();
+      bench_rewind += stepped;
+      if (stepped && !(dl_gpu_ready() && dl_gpu_show(false, false))) {
         HDC dc = GetDC(dl_hwnd);
         present(dc);
         ReleaseDC(dl_hwnd, dc);
@@ -2418,7 +2866,7 @@ int dl_run(const DlGame *game, int argc, char **argv) {
     // another window in front (not in a bench: it measures the game played, whatever window is in front)
     // (outside DarkLauncher, DlGame.play: no game here, only the setup screen)
     bool run = (dl_mode == M_GAME || !dl_started) && game->frame, bg_pause = dl_cfg.bg_pause && !bench_secs;
-    if (dl_mode == M_GAME && bg_pause && GetForegroundWindow() != dl_hwnd) run = false;
+    if (dl_mode == M_GAME && bg_pause && !dl_in_front()) run = false;
     // a window put away in the taskbar: nothing is drawn, and with "Pause in background" the game
     // waits too (its title behind the setup screen as well)
     bool hidden = IsIconic(dl_hwnd);
@@ -2448,10 +2896,22 @@ int dl_run(const DlGame *game, int argc, char **argv) {
     int steps = dl_mode == M_GAME && !turbo && !hidden && !by_game && dl_gpu_ready() ? dl_gpu_steps() : 1;
     if (steps > 1) pace = false;
     audio_stretch = steps > 1 && wave_out && queued < 3 ? 8 : 0;
+    { // the sound waiting too long in play: shortened from 150 ms until it is under 120 ms again, by
+      // 0.5 % to 4 % as it is longer (2 % at 170 ms); never in the menus (their cushion) nor in fast forward
+      static bool trimming;
+      int rate = game->audio_rate > 0 ? game->audio_rate : 48000;
+      int wait = wave_out ? (int)(((long long)queued * ABUF_FRAMES + ring_n) * 1000 / rate) : 0;
+      if (dl_mode != M_GAME || turbo || !wave_out) trimming = false;
+      else if (wait > 150) trimming = true;
+      else if (wait < 120) trimming = false;
+      int per = (wait - 120) * 40 / 100;
+      audio_trim = trimming ? (per < 5 ? 5 : per > 40 ? 40 : per) : 0;
+    }
     if (bench_frames > 120 && wave_out && queued == 0 && run) bench_gaps++; // the sound card ran dry
     static int play_gaps; // (for DlGame.log: the sound card ran dry in play)
     if (wave_out && queued == 0 && run && dl_mode == M_GAME && dl_started) play_gaps++;
     if (!bench_secs) diag_follow(dl_mode == M_GAME && dl_started && run, queued, pace, by_game, steps, play_gaps);
+    play_time_follow(dl_mode == M_GAME && dl_started && run);
     QueryPerformanceCounter(&now);
     if (run && (steps > 1 || (pace ? queued < ahead : now.QuadPart >= next.QuadPart))) {
       DlInput in[2] = {{0}}; // the players' (in[1]: DlGame.players 2)
@@ -2463,9 +2923,9 @@ int dl_run(const DlGame *game, int argc, char **argv) {
         if (n > 0 && audio && !turbo) audio_add(audio, n);
         prof(PR_GAME);
         if (dl_mode == M_GAME && dl_started) dl_rewind_snap();
-        prof(PR_REWIND);
         fps_frames++;
         bench_frames++;
+        bench_turbo += turbo;
         if (!pic_same) bench_new++;
       }
       next.QuadPart += (LONGLONG)period;
@@ -2483,7 +2943,24 @@ int dl_run(const DlGame *game, int argc, char **argv) {
         bench_frames++;
         if (!pic_same) bench_new++;
       }
-      if (now.QuadPart - fps_t0.QuadPart >= fq.QuadPart) { dl_fps_shown = fps_frames; fps_frames = 0; fps_t0 = now; }
+      { // the slowest gap between two pictures this second, for the detailed counter (3.10)
+        static LARGE_INTEGER last_pic;
+        if (last_pic.QuadPart) {
+          int gap = (int)((now.QuadPart - last_pic.QuadPart) * 1000 / fq.QuadPart);
+          if (gap > perf_worst_now) perf_worst_now = gap;
+        }
+        last_pic = now;
+      }
+      if (now.QuadPart - fps_t0.QuadPart >= fq.QuadPart) {
+        dl_fps_shown = fps_frames;
+        fps_frames = 0;
+        fps_t0 = now;
+        dl_perf_worst = perf_worst_now;
+        perf_worst_now = 0;
+        int rate = dl_game->audio_rate > 0 ? dl_game->audio_rate : 48000;
+        dl_perf_sound = wave_out ? (int)(((long long)audio_queued() * ABUF_FRAMES + ring_n) * 1000 / rate) : -1;
+        dl_fps_serial++;
+      }
       // whether the sound can wait for the screen's refresh (16 ms at most), counted with this picture's
       // sound: counted before it, a game paced by the sound (a picture made whenever fewer than three
       // buffers wait) never had the sync, and on Linux, where the sound is read in larger packets, its
@@ -2595,9 +3072,18 @@ int dl_run(const DlGame *game, int argc, char **argv) {
     prof(PR_WAIT);
   }
   wait_stop();
-  if (bench_secs) { dl_gpu_stop(); if (wave_out) { waveOutReset(wave_out); waveOutClose(wave_out); } return 0; } // nothing is saved
+  if (bench_secs) { game_quit(true); dl_gpu_stop(); if (wave_out) { waveOutReset(wave_out); waveOutClose(wave_out); } return 0; } // nothing is saved
   return finish();
 }
+
+// The game's quit() when the program closes, and at the end of a check if the game asks for it
+// (DlGame.quit_in_checks, 3.13: 3.12 always called it there, and Kahna's quit() saves its SRAM); over
+// the game (dl_over) the end is the game's.
+static void game_quit(bool check) {
+  if (dl_game->quit && !dl_over && (!check || dl_game->quit_in_checks)) dl_game->quit();
+}
+
+bool dl_checking(void) { return dl_audit_dir || gpu_check_dir || bench_secs || replay_path || monkey_seed >= 0; }
 
 // The end dl_run and dl_over_end share: the window's place, the session and the settings kept, the
 // running mark removed, then an update's installer or the program again if asked for. Over the game
@@ -2608,8 +3094,10 @@ static int finish(void) {
     if (GetWindowRect(dl_hwnd, &wr)) { dl_cfg.win_x = wr.left; dl_cfg.win_y = wr.top; dl_cfg.win_w = wr.right - wr.left; dl_cfg.win_h = wr.bottom - wr.top; }
   }
   dl_rumble_stop();
+  rec_close(NULL); // (3.20) the recording's summary, before the session and quit() change anything
   dl_session_keep();
-  if (dl_game->quit && !dl_over) dl_game->quit();
+  game_quit(false);
+  play_time_follow(false); // the last seconds played into the settings file
   settings_save();
   if (!dl_over) dl_gpu_stop();
   if (wave_out) { waveOutReset(wave_out); waveOutClose(wave_out); }
@@ -2626,7 +3114,9 @@ static int finish(void) {
     cmd[3 * MAX_PATH - 1] = 0;
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
-    if (CreateProcessW(file, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+    // out of the job of the game's second program (launcher/direct/), which may then end and be written over
+    if (CreateProcessW(file, cmd, NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) ||
+        CreateProcessW(file, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
       CloseHandle(pi.hThread);
       CloseHandle(pi.hProcess);
     }
@@ -2720,8 +3210,9 @@ unsigned dl_over_turn(void) {
   settings_follow();
   bool menus = dl_mode != M_GAME;
   unsigned f = menus ? DL_OVER_MENU : 0;
-  if ((menus && dl_started) || (!menus && dl_cfg.bg_pause && GetForegroundWindow() != dl_hwnd)) f |= DL_OVER_PAUSE;
+  if ((menus && dl_started) || (!menus && dl_cfg.bg_pause && !dl_in_front())) f |= DL_OVER_PAUSE;
   if (!dl_running) f |= DL_OVER_QUIT;
+  play_time_follow(dl_started && !(f & (DL_OVER_MENU | DL_OVER_PAUSE)));
   if (over_layer_stale()) f |= DL_OVER_LAYER;
   return f;
 }

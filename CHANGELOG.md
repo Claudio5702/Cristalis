@@ -7,6 +7,33 @@ changes (2.0) for a change of the whole. Each
 version has its Git tag (`v1.0`, `v1.01`...). What is new in a version is also shown once in the game,
 on DarkLauncher's "What's new" page.
 
+## 1.11.3
+
+- **Smooth motion** (Settings, Picture; on by default): the game moves its world 15 times a second, one
+  picture in four, and draws the same thing again in the three others (seen with `CD_DRAWLOG` over frames
+  in a row). Each draw on the map is now looked for among those of the step before (same texture, same
+  size, the nearest place within 24 pixels) and drawn a quarter of the way further at each picture: enemies,
+  their bars and the attacks move 60 times a second, a step (at most 50 ms) behind; the animations' poses
+  and the rules are the game's. Only the map itself, with no menu over it, and above the bar of gold: a
+  text that changes (a unit's description) would otherwise slide from the letters that were there. Asked
+  by players ("15 FPS like the PSP version", "slow as hell"). It costs 0.05 ms a picture.
+- **Sound at the start**: 1.11.2 gave DarkLauncher exactly a picture's sound from the start, which left it
+  no cushion: the sound could break up in the first seconds (heard by the author). A cushion of 50 ms is
+  now built at the start, and again after the game fell short (loading), then never more (100 ms went
+  past what DarkLauncher lets wait: it shortened the sound).
+- **RecompLauncher** (Claudio5702/Cristalis#2): each release also has
+  `Cristalis-v<version>-Windows-x64.zip`, the installer's files with the program at the top and no
+  settings file (an update would replace the player's), made by `make_installer.ps1`; and when
+  RecompLauncher starts the game (`RECOMPLAUNCHER=1`), DarkLauncher's own look for a new version is turned
+  off in the settings file (its rule: "Never update yourself when RECOMPLAUNCHER=1").
+- **New launcher pictures**, painted with FLUX 3 image klein on the author's computer (made with AI,
+  each reviewed): the backdrop (heroes guarding the road to the crystals, monsters on it), the starting
+  picture and the program's icon (its background made one plain blue). The bar's icons stay.
+- DarkLauncher 3.41 (from 3.02): among others the game paused when the controller goes away, autofire,
+  time played, and a more detailed log of the pace.
+- The debug mode gets `pictures <n>` (wait that many pictures); `CD_DRAWLOG=s<seconds>,<frames>` logs
+  frames in a row; `CD_STATS` shows the smoothing's time.
+
 ## 1.11.2
 
 - **No more lag of the sound and the controls (DarkLauncher 3.01)**: a player saw the sound and his

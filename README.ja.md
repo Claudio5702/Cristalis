@@ -227,7 +227,7 @@ XMA 音声、システムの機能）は Windows 用に書き直しています�
 - [FFmpeg](https://ffmpeg.org)（LGPL）：XMA のデコード。
 - [Xenia](https://xenia.jp)：参考にした Xbox 360 のドキュメント。
 - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)：プログラムとインストーラーのコンパイラー。
-- [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)（Black Forest Labs、Apache 2.0）を ComfyUI でローカル実行：ランチャーの絵とアイコン
-  （AI で作成）。それぞれのプロンプトと設定は `recomp/resources` の中、絵の横にあります。
+- [FLUX 3 image klein](https://huggingface.co/black-forest-labs/flux-3-image-klein)（Black Forest Labs、FLUX Kommunity License）を ComfyUI でローカル実行：ランチャーの背景、起動画面の絵とアイコン
+  （**AI で作成**、公開前に一枚ずつ確認）。[FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)（Apache 2.0）：ランチャーのバーのアイコン。それぞれのプロンプトと設定は `recomp/resources` の中、絵の横にあります。
 
 そしてもちろん、クリスタルディフェンダーズを作ったスクウェア・エニックスに感謝します。

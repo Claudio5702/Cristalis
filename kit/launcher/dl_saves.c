@@ -163,6 +163,7 @@ bool dl_slot_used(int n) {
 }
 
 void dl_state_loaded(void) {
+  dl_rec_break("a state was loaded (or the game rewound)"); // (3.20) a recording ends: the state comes from elsewhere
   dl_state_taken = true;
   if (dl_game->state_loaded) dl_game->state_loaded();
 }
@@ -266,10 +267,10 @@ const wchar_t *dl_session_help(void) {
   GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, NULL, hour, 24);
   _snwprintf(when, 79, L"%ls %ls", day, hour);
   when[79] = 0;
-  if (dl_game->play_seconds) {
-    int secs = dl_game->play_seconds();
+  { // the game's own count, or DarkLauncher's (3.10)
+    int secs = dl_play_total();
     _snwprintf(tail, 255, TX(T_SESSION), when, secs / 3600, secs / 60 % 60);
-  } else _snwprintf(tail, 255, TX(T_SESSION_DATE), when);
+  }
   tail[255] = 0;
   _snwprintf(out, 1023, L"%ls%ls", TX(T_H_CONTINUE), tail);
   out[1023] = 0;
@@ -1012,3 +1013,390 @@ static void shots_erase(int k) {
 }
 
 const DlList dl_shots_list = {shots_open, shots_count, shots_row, shots_help, shots_enter, shots_erase, list_moved, dl_texts[T_SHH_NONE], shots_preview};
+
+// ---- the saves taken to another computer or device (3.10): one .zip file made here ("Export") and read
+// back there ("Import"). It holds the folders of DL_SAVES_TRANSFER (project.h; "saves" at first: the save
+// states, the session, the achievements, the game's own saves kept there), without the backups
+// (saves\backup), and
+// darklauncher-saves.txt, which says whose they are (the game's FILE_STEM), from which version, and the
+// time played. Not the settings file: the screen, the keys and the controllers are each machine's own.
+// Stored, not compressed (states are small, and there is no compressor to carry). An import first
+// exports what is here ("before-import", in case), then writes the archive's files over this machine's
+// (files it does not hold stay), and the program starts again so that the game reads them. On Windows
+// and Linux the files go in, and come from, the "exports" folder next to the program; on Android its
+// picker chooses where they go and which one comes.
+#if defined(__has_include)
+#if __has_include("../setup/unzip.h")
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "../setup/unzip.h" // deflated entries too (an archive made again by another tool)
+#pragma GCC diagnostic pop
+#define TR_INFLATE 1
+#endif
+#endif
+#define TR_MARK "darklauncher-saves.txt"
+#define TR_MAX (512u << 20) // an archive, or a file in it, of 512 MB at most
+static u32 tr_u16(const u8 *p) { return p[0] | (u32)p[1] << 8; }
+static u32 tr_u32(const u8 *p) { return p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+static unsigned long long tr_ft(FILETIME t) { return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime; }
+
+static u32 tr_crc(const u8 *p, size_t n) {
+  static u32 table[256];
+  if (!table[1])
+    for (u32 i = 0; i < 256; i++) {
+      u32 c = i;
+      for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      table[i] = c;
+    }
+  u32 c = 0xFFFFFFFFu;
+  while (n--) c = table[(c ^ *p++) & 255] ^ (c >> 8);
+  return ~c;
+}
+
+static u8 *tr_read(const char *path, u32 *size) { // a whole file (NULL: missing, or too large)
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  u8 *data = n >= 0 && (unsigned long)n <= TR_MAX ? malloc((size_t)n + 1) : NULL;
+  if (data && fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); data = NULL; }
+  fclose(f);
+  if (data) *size = (u32)n;
+  return data;
+}
+
+// the archive being written
+typedef struct { char name[MAX_PATH]; u32 crc, size, at; } TrEntry;
+static TrEntry *tr_list;
+static int tr_n, tr_cap;
+static FILE *tr_out;
+static u32 tr_at;
+static bool tr_bad;
+static uint16_t tr_time, tr_date; // MS-DOS's, of now
+
+static void tr_put(u32 v, int bytes) {
+  for (int k = 0; k < bytes; k++) fputc((int)(v >> (8 * k)) & 255, tr_out);
+}
+
+static void tr_add(const char *name, const u8 *data, u32 size) {
+  if (tr_bad) return;
+  if (tr_n == tr_cap) {
+    TrEntry *more = realloc(tr_list, sizeof *tr_list * (size_t)(tr_cap = tr_cap ? tr_cap * 2 : 64));
+    if (!more) { tr_bad = true; return; }
+    tr_list = more;
+  }
+  TrEntry *e = &tr_list[tr_n++];
+  snprintf(e->name, sizeof e->name, "%s", name);
+  e->crc = tr_crc(data, size), e->size = size, e->at = tr_at;
+  u32 nl = (u32)strlen(e->name);
+  tr_put(0x04034B50, 4), tr_put(20, 2), tr_put(0x0800, 2), tr_put(0, 2); // version, UTF-8 names, stored
+  tr_put(tr_time, 2), tr_put(tr_date, 2), tr_put(e->crc, 4), tr_put(size, 4), tr_put(size, 4), tr_put(nl, 2), tr_put(0, 2);
+  fwrite(e->name, 1, nl, tr_out);
+  if (size && fwrite(data, 1, size, tr_out) != size) tr_bad = true;
+  tr_at += 30 + nl + size;
+}
+
+static bool tr_end(void) {
+  u32 dir_at = tr_at, dir_size = 0;
+  for (int k = 0; k < tr_n && !tr_bad; k++) {
+    TrEntry *e = &tr_list[k];
+    u32 nl = (u32)strlen(e->name);
+    tr_put(0x02014B50, 4), tr_put(20, 2), tr_put(20, 2), tr_put(0x0800, 2), tr_put(0, 2), tr_put(tr_time, 2), tr_put(tr_date, 2);
+    tr_put(e->crc, 4), tr_put(e->size, 4), tr_put(e->size, 4), tr_put(nl, 2), tr_put(0, 2), tr_put(0, 2), tr_put(0, 2), tr_put(0, 2);
+    tr_put(0, 4), tr_put(e->at, 4);
+    fwrite(e->name, 1, nl, tr_out);
+    dir_size += 46 + nl;
+  }
+  tr_put(0x06054B50, 4), tr_put(0, 2), tr_put(0, 2), tr_put((u32)tr_n, 2), tr_put((u32)tr_n, 2), tr_put(dir_size, 4), tr_put(dir_at, 4), tr_put(0, 2);
+  return !tr_bad && !ferror(tr_out);
+}
+
+static bool tr_skipped(const char *rel) { // what stays on this machine
+  return !strcmp(rel, "captures") || !strcmp(rel, "saves/backup");
+}
+
+// The files of a folder next to the program (rel, with '/'), and of the folders in it.
+static void tr_folder(const char *rel, int depth) {
+  char dir[MAX_PATH], pat[MAX_PATH + 4];
+  snprintf(dir, sizeof dir, "%s%s", dl_base_dir, rel);
+  for (char *c = dir + strlen(dl_base_dir); *c; c++)
+    if (*c == '/') *c = DL_SEPC;
+  snprintf(pat, sizeof pat, "%s" DL_SEP "*", dir);
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pat, &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+    char sub[MAX_PATH], path[MAX_PATH * 2];
+    snprintf(sub, sizeof sub, "%s/%s", rel, fd.cFileName);
+    snprintf(path, sizeof path, "%s" DL_SEP "%s", dir, fd.cFileName);
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (depth < 8 && !tr_skipped(sub)) tr_folder(sub, depth + 1);
+      continue;
+    }
+    u32 size;
+    u8 *data = tr_read(path, &size);
+    if (data) tr_add(sub, data, size);
+    else tr_bad = true;
+    free(data);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+}
+
+static const char *const tr_folders[] = {DL_SAVES_TRANSFER, NULL};
+
+// The archive at path (a full path); false: it could not be written (nothing is left there then).
+static bool tr_export(const char *path) {
+  if (dl_started && dl_game->resume) dl_session_keep(); // the game in progress too, as it is now
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  tr_time = (uint16_t)(st.wHour << 11 | st.wMinute << 5 | st.wSecond / 2);
+  tr_date = (uint16_t)((st.wYear - 1980) << 9 | st.wMonth << 5 | st.wDay);
+  tr_out = fopen(path, "wb");
+  if (!tr_out) return false;
+  tr_n = 0, tr_at = 0, tr_bad = false;
+  char mark[256];
+  int n = snprintf(mark, sizeof mark, "game = %s\nversion = %s\nplay_time = %d\n", FILE_STEM, DL_VERSION, dl_play_total());
+  tr_add(TR_MARK, (const u8 *)mark, (u32)n);
+  for (int k = 0; tr_folders[k]; k++)
+    if (!tr_skipped(tr_folders[k])) tr_folder(tr_folders[k], 0);
+  bool ok = tr_end();
+  if (fclose(tr_out)) ok = false;
+  tr_out = NULL;
+  if (!ok) DeleteFileA(path);
+  return ok;
+}
+
+// "exports\<FILE_STEM>-saves[-before-import]-YYYY-MM-DD-HHMMSS[-n].zip" next to the program (the folder
+// made), a name not taken yet (two in the same second).
+static void tr_name(char *out, bool before) {
+  char dir[MAX_PATH];
+  folder(dir, "exports", true);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  for (int n = 1; n < 100; n++) {
+    char more[8] = "";
+    if (n > 1) snprintf(more, sizeof more, "-%d", n);
+    snprintf(out, MAX_PATH, "%s" DL_SEP FILE_STEM "-saves%s-%04d-%02d-%02d-%02d%02d%02d%s.zip", dir, before ? "-before-import" : "", st.wYear, st.wMonth,
+             st.wDay, st.wHour, st.wMinute, st.wSecond, more);
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) return;
+  }
+}
+
+// An entry's name that may be written next to the program: in one of those folders, no "..", no absolute path, no drive, no backslash.
+static bool tr_name_ok(const char *name) {
+  if (!name[0] || name[0] == '/' || strchr(name, '\\') || strchr(name, ':') || strstr(name, "..")) return false;
+  for (int k = 0; tr_folders[k]; k++) {
+    size_t n = strlen(tr_folders[k]);
+    if (!strncmp(name, tr_folders[k], n) && name[n] == '/' && !tr_skipped(tr_folders[k])) return true;
+  }
+  return false;
+}
+
+// An entry's data (malloc'd), or NULL.
+static u8 *tr_entry(const u8 *z, u32 zn, const u8 *cd, u32 *size) {
+  u32 method = tr_u16(cd + 10), csize = tr_u32(cd + 20), usize = tr_u32(cd + 24), at = tr_u32(cd + 42);
+  if (zn < 30 || at > zn - 30 || tr_u32(z + at) != 0x04034B50 || usize > TR_MAX) return NULL;
+  u32 start = at + 30 + tr_u16(z + at + 26) + tr_u16(z + at + 28);
+  if (start > zn || csize > zn - start) return NULL;
+  u8 *out = malloc((size_t)usize + 1);
+  if (!out) return NULL;
+  bool ok = false;
+  if (method == 0 && csize == usize) memcpy(out, z + start, usize), ok = true;
+#ifdef TR_INFLATE
+  else if (method == 8) ok = z_inflate(z + start, csize, out, usize) != 0;
+#endif
+  if (ok && tr_crc(out, usize) != tr_u32(cd + 16)) ok = false;
+  if (!ok) { free(out); return NULL; }
+  *size = usize;
+  return out;
+}
+
+int dl_saves_import_result; // 0 none yet, 1 done, -1 not this game's, -2 failed
+
+// Reads the archive at path; true: its files were written (the program must start again).
+static bool tr_import(const char *path) {
+  u32 zn = 0;
+  u8 *z = tr_read(path, &zn);
+  dl_saves_import_result = -2;
+  if (!z) return false;
+  u32 end = 0; // the end of the central directory, looked for from the end
+  for (u32 k = zn >= 22 ? zn - 22 : 0; zn >= 22 && k + 65557 >= zn && !end; k--) {
+    if (tr_u32(z + k) == 0x06054B50) end = k + 1;
+    if (!k) break;
+  }
+  bool ours = false, ok = end != 0;
+  int play = -1;
+  u32 count = 0, dir_at = 0;
+  if (ok) {
+    count = tr_u16(z + end - 1 + 10), dir_at = tr_u32(z + end - 1 + 16);
+    ok = dir_at < zn;
+  }
+  // first the mark: whose saves they are, and that every name is one that may be written
+  for (int pass = 0; pass < 2 && ok; pass++) {
+    u32 at = dir_at;
+    for (u32 k = 0; k < count && ok; k++) {
+      if (zn < 46 || at > zn - 46 || tr_u32(z + at) != 0x02014B50) { ok = false; break; }
+      u32 nl = tr_u16(z + at + 28), skip = 46 + nl + tr_u16(z + at + 30) + tr_u16(z + at + 32);
+      if (at + 46 + nl > zn || nl >= MAX_PATH) { ok = false; break; }
+      char name[MAX_PATH];
+      memcpy(name, z + at + 46, nl);
+      name[nl] = 0;
+      bool is_dir = nl && name[nl - 1] == '/';
+      if (pass == 0 && !strcmp(name, TR_MARK)) {
+        u32 size;
+        u8 *mark = tr_entry(z, zn, z + at, &size);
+        if (mark) {
+          mark[size] = 0;
+          char game[64] = "";
+          const char *g = strstr((char *)mark, "game = "), *p = strstr((char *)mark, "play_time = ");
+          if (g) sscanf(g + 7, "%63[^\r\n]", game);
+          ours = !strcmp(game, FILE_STEM);
+          if (p) play = atoi(p + 12);
+          free(mark);
+        }
+      } else if (pass == 0 && !is_dir && !tr_name_ok(name)) ok = false; // (written nowhere else)
+      else if (pass == 1 && !is_dir && strcmp(name, TR_MARK)) {
+        u32 size;
+        u8 *data = tr_entry(z, zn, z + at, &size);
+        char to[MAX_PATH * 2];
+        snprintf(to, sizeof to, "%s%s", dl_base_dir, name);
+        for (char *c = to + strlen(dl_base_dir); *c; c++) // its folders made, one by one
+          if (*c == '/') { *c = 0; CreateDirectoryA(to, NULL); *c = DL_SEPC; }
+        FILE *f = data ? fopen(to, "wb") : NULL;
+        if (!f || (size && fwrite(data, 1, size, f) != size)) ok = false;
+        if (f && fclose(f)) ok = false;
+        free(data);
+      }
+      at += skip;
+    }
+    if (pass == 0 && ok && !ours) { dl_saves_import_result = -1; ok = false; }
+    if (pass == 0 && ok) { // what is here, kept first
+      char before[MAX_PATH];
+      tr_name(before, true);
+      if (!tr_export(before)) ok = false;
+    }
+  }
+  free(z);
+  if (!ok) return false;
+  if (play >= 0) dl_play_time_set(play);
+  dl_saves_import_result = 1;
+  return true;
+}
+
+// ---- the Transfer page's actions and the list of archives to import
+#ifdef __ANDROID__
+static void tr_exported(int result, const char *dest) { // Android: the copy where the player chose
+  (void)dest;
+  if (result == DL_PICKED) dl_note(TX(T_TR_SAVED));
+}
+#endif
+
+void dl_saves_export(void) {
+  char path[MAX_PATH];
+  tr_name(path, false);
+  if (!tr_export(path)) { dl_note(TX(T_TR_FAIL)); return; }
+  const char *file = strrchr(path, DL_SEPC) ? strrchr(path, DL_SEPC) + 1 : path;
+#ifdef __ANDROID__
+  char rel[MAX_PATH];
+  snprintf(rel, sizeof rel, "exports/%s", file);
+  if (dl_pick_files(DL_PICK_SAVE, rel, tr_exported)) return; // where it goes: Android's picker
+#endif
+  wchar_t w[MAX_PATH];
+  MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH);
+  wchar_t t[160];
+  _snwprintf(t, 159, TX(T_TR_DONE), w);
+  t[159] = 0;
+  dl_note(t);
+  dl_menu_reread();
+}
+
+static void tr_after_import(void) {
+  if (dl_saves_import_result == 1) dl_relaunch(); // the game reads them at its start
+  else dl_note(TX(dl_saves_import_result == -1 ? T_TR_BAD : T_TR_IMPORT_FAIL));
+}
+
+#ifdef __ANDROID__
+static void tr_picked(int result, const char *dest) {
+  if (result != DL_PICKED) return;
+  char pat[MAX_PATH + 4], path[MAX_PATH * 2];
+  snprintf(pat, sizeof pat, "%s" DL_SEP "*", dest);
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pat, &fd);
+  bool done = false;
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      snprintf(path, sizeof path, "%s" DL_SEP "%s", dest, fd.cFileName);
+      if (!done) tr_import(path), done = true;
+      DeleteFileA(path); // (the copy of a moment)
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+  if (!done) dl_saves_import_result = -2;
+  tr_after_import();
+}
+
+void dl_saves_import_pick(void) {
+  if (!dl_pick_files(DL_PICK_FILE, "exports/picked", tr_picked)) dl_note(TX(T_PICK_FAIL));
+}
+#endif
+
+void dl_saves_exports_open(void) {
+  char dir[MAX_PATH];
+  folder(dir, "exports", true);
+  ShellExecuteA(NULL, "open", dir, NULL, NULL, SW_SHOWNORMAL);
+}
+
+// For the command line (--export-saves, --import-saves): 0 done, 1 not.
+int dl_saves_export_to(const char *path) { return tr_export(path) ? 0 : 1; }
+int dl_saves_import_from(const char *path) { return tr_import(path) ? 0 : 1; }
+
+// the archives in "exports", newest first
+typedef struct { char name[MAX_PATH]; FILETIME when; } TrFile;
+static TrFile tr_files[64];
+static int tr_file_n, tr_pending = -1;
+
+static void tr_list_open(void) {
+  char dir[MAX_PATH], pat[MAX_PATH + 8];
+  folder(dir, "exports", false);
+  snprintf(pat, sizeof pat, "%s" DL_SEP "*.zip", dir);
+  tr_file_n = 0;
+  tr_pending = -1;
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pat, &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    TrFile f;
+    snprintf(f.name, sizeof f.name, "%s", fd.cFileName);
+    f.when = fd.ftLastWriteTime;
+    int at = tr_file_n < 64 ? tr_file_n++ : 63;
+    while (at > 0 && tr_ft(tr_files[at - 1].when) < tr_ft(f.when)) { tr_files[at] = tr_files[at - 1]; at--; }
+    tr_files[at] = f;
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+}
+static int tr_list_count(void) { return tr_file_n; }
+static void tr_list_row(int k, wchar_t *label, wchar_t *value) {
+  MultiByteToWideChar(CP_ACP, 0, tr_files[k].name, -1, label, 64);
+  label[63] = 0;
+  FILETIME lt;
+  SYSTEMTIME st;
+  FileTimeToLocalFileTime(&tr_files[k].when, &lt);
+  FileTimeToSystemTime(&lt, &st);
+  GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, value, 64);
+}
+static const wchar_t *tr_list_help(int k) { return TX(k == tr_pending ? T_TR_H_CONFIRM : T_TR_H_FILE); }
+static void tr_list_enter(int k) {
+  if (k != tr_pending) { tr_pending = k; dl_dirty = true; return; } // Enter again to confirm
+  char path[MAX_PATH * 2], dir[MAX_PATH];
+  folder(dir, "exports", false);
+  snprintf(path, sizeof path, "%s" DL_SEP "%s", dir, tr_files[k].name);
+  tr_pending = -1;
+  tr_import(path);
+  tr_after_import();
+}
+static void tr_list_moved(void) { tr_pending = -1; }
+const DlList dl_exports_list = {tr_list_open, tr_list_count, tr_list_row, tr_list_help, tr_list_enter, NULL, tr_list_moved, dl_texts[T_TR_EMPTY], NULL};

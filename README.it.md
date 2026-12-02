@@ -236,7 +236,8 @@ documentazione sono stati scritti da esso, secondo le richieste e le prove dell'
 - [Xenia](https://xenia.jp): la sua documentazione della Xbox 360, usata come riferimento.
 - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): il compilatore del programma e del programma
   di installazione.
-- [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Black Forest Labs, Apache 2.0), eseguito in locale in ComfyUI: le immagini del launcher e
-  l'icona, fatte con l'IA; il prompt e le impostazioni di ognuna sono accanto, in `recomp/resources`.
+- [FLUX 3 image klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) (Black Forest Labs, FLUX Kommunity License), eseguito in locale in ComfyUI: lo sfondo del launcher,
+  l'immagine di avvio e l'icona, **fatti con l'IA** e controllati uno per uno prima della pubblicazione; e [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)
+  (Apache 2.0): le icone della barra del launcher. Il prompt e le impostazioni di ognuno sono accanto, in `recomp/resources`.
 
 E naturalmente Square Enix, che ha creato Crystal Defenders.

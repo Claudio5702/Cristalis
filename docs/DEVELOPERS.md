@@ -143,7 +143,7 @@ C:\scratch\cd\Uninstall.exe /S /ALL     # removes everything
 | `recomp/config` | XenonRecomp configuration: function bounds, jump tables, hooks |
 | `recomp/runtime` | the runtime (see above); `linux/` for the Linux build |
 | `recomp/tools` | scripts used during the port, packaging, the installer (`setup/`) |
-| `recomp/resources` | the icons (a small knight, and a grey copy for the uninstaller) and, in `art/`, DarkLauncher's backdrop, starting picture and bar icons: painted for the project with FLUX.2 [klein], each one's prompt and settings in a `.txt` beside it (`tools/make_icon.ps1` drew the icon before 1.11) |
+| `recomp/resources` | the icons (a small knight, and a grey copy for the uninstaller) and, in `art/`, DarkLauncher's backdrop, starting picture and bar icons: painted for the project with FLUX 3 image klein (the backdrop, the starting picture, the icon; made with AI, each reviewed) and FLUX.2 [klein] (the bar icons), each one's prompt and settings in a `.txt` beside it (`tools/make_icon.ps1` drew the icon before 1.11) |
 | `kit/launcher` | DarkLauncher, copied from its repository by its `sync_to_project.ps1` (not changed here), MIT license (`kit/launcher/LICENSE`) |
 | `project.h` | this project's names for DarkLauncher and its installer |
 | `build.ps1`, `recompile.ps1` | build, and translate the game's code again |

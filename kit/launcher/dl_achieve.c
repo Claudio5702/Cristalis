@@ -103,6 +103,9 @@ void dl_toast_sample(void) { // --gpu-check: the first achievement's, without un
 
 void dl_unlock(const char *id) {
   if (dl_running_ahead()) return; // it comes again in the frame taken for good
+  if (dl_cheats_on()) return;     // none while a cheat is on (3.10)
+  if (dl_enh_gameplay_changed()) return; // nor while an enhancement changes the game's balance (3.30)
+  if (dl_checking()) return;      // none in a check, a replay or the monkey's play (3.20)
   int k = ach_find(id);
   if (k < 0 || ach_time[k]) return;
   ach_time[k] = (long long)time(NULL);

@@ -1,6 +1,6 @@
-backdrop.png: a backdrop for a DarkLauncher theme, made 2026-10-22 by tools\art\backdrop.ps1
-Model: FLUX.2 [klein] 4B (flux-2-klein-4b-fp8), Black Forest Labs, Apache 2.0 licence (commercial use and redistribution allowed); text encoder qwen_3_4b, VAE flux2-vae; run locally in ComfyUI.
-Seed 3, 4 steps, Euler, CFG 1.0, 1280 x 800.
-Prompt: A peaceful fantasy kingdom landscape seen from a hill: green meadows, a winding dirt road, a small stone watchtower, tall glowing blue crystals rising from the grass, a distant castle and mountains on the horizon, 16-bit fantasy tactics RPG pixel art, bright jewel colours, sapphire blue and gold. A clear, plain, cloudless sky in the upper half of the picture. No people, no text.
-Then: sky made clear: 42 % of the picture (a flood from the top through sky-coloured pixels), haze over 60 pixels near the land, a soft edge.
+backdrop.png: a backdrop for a DarkLauncher theme, made 2026-11-04 by tools\art\backdrop.ps1
+Model: FLUX 3 image klein (black-forest-labs/flux-3-image-klein), FLUX Kommunity License v1.0: outputs usable, commercially too, by a Qualifying User (under US$5M gross annualized revenue, 1.e, 2.a(ii)), provided each is reviewed for unlawful or infringing content before distribution (2.e(i)) and marked as made with AI where the law requires (2.e(ii)); through Studio Images (studio.bat creer --modele flux3); run locally in ComfyUI.
+Seed 2, 1280 x 800.
+Prompt: A tower defense scene in a peaceful fantasy kingdom seen from a hill: a winding dirt road leads to tall glowing blue crystals. A few small cute original monsters walk along the road toward the crystals. On the grass on both sides of the road, never on the road, chibi fantasy heroes stand guard at their posts facing the road: a knight with a sword and shield, a robed mage casting a spell with a staff, an archer drawing a bow and a monk, original characters. A distant castle and mountains on the horizon, 16-bit fantasy tactics RPG pixel art, bright jewel colours, sapphire blue and gold. A clear, plain, cloudless sky in the upper half of the picture. No text, no logos, no letters.
+Then: sky made clear: 35 % of the picture (a flood from the top through sky-coloured pixels), haze over 60 pixels near the land, a soft edge.
 Nothing taken from the game or its cover: a new picture in its art direction.

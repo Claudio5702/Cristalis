@@ -92,6 +92,16 @@ void dl_input_init(void) {
   }
 #undef OFFERED
   if (dl_game->players >= 2) dl_setting("p2_pad", &dl_cfg.p2_pad, 0, 1, true);
+  if (!DL_NOFRAME) { // autofire (3.04): off at first, and again after "Defaults" (3.10)
+    static const char *const af_names[DL_BTNS] = {NULL, NULL, NULL, NULL, "autofire_a", "autofire_b", "autofire_x", "autofire_y", "autofire_l",
+                                                  "autofire_r", NULL, NULL, "autofire_l2", "autofire_r2", "autofire_l3", "autofire_r3"};
+    for (int k = 0; k < DL_BTNS; k++)
+      if (af_names[k] && (k < DL_BTNS_CLASSIC || (dl_game->extra_buttons & (1u << k)))) dl_setting(af_names[k], &dl_af_on[k], 0, 1, false);
+    dl_setting("autofire_rate", &dl_af_rate, 0, 2, false);
+#ifdef __ANDROID__
+    dl_setting("touch_pad", &dl_touch_pad, 0, 2, false); // the pad on the touch screen (3.10)
+#endif
+  }
   for (int k = 0; k < HK_COUNT; k++) dl_setting(hot_names[k], &dl_hot_vk[k], 0, 255, true);
 }
 
@@ -338,6 +348,107 @@ static void xinput_load(void) {
   }
 }
 
+// ---- virtual input for the tests (3.41). DL_TEST_INPUT=<file>: timed lines, in ms since the program's
+// first turn, "#" for a comment:
+//   <at> key <vk> <ms>                    a key held that long (seen by every key read: play, fast forward, rewind)
+//   <at> pad <bits> <ms> [lx ly rx ry]    a virtual Xbox pad holding XInput codes (wButtons, 1<<16 and 1<<17
+//                                         for the triggers) and the sticks that long, read as a connected one
+//   <at> press <vk>                       a key pressed once, as WM_KEYDOWN would bring it
+// The window then counts as in front (dl_in_front), as it does with DL_TEST_FRONT=1 alone: the tests no
+// longer need it in front, nor the player's hands off the computer. Numbers in decimal or 0x hexadecimal.
+enum { VIN_KEY, VIN_PAD, VIN_PRESS };
+typedef struct {
+  DWORD at, ms;
+  int kind, vk;
+  u32 bits;
+  s16 sticks[4];
+  bool done; // (press)
+} VinStep;
+static VinStep vin[256];
+static int vin_n;
+static int vin_state = -1; // -1 not read yet, 0 off, 1 on
+static DWORD vin_t0;
+
+static void vin_read(void) {
+  const char *path = getenv("DL_TEST_INPUT"), *front = getenv("DL_TEST_FRONT");
+  vin_state = (path && path[0]) || (front && atoi(front)) ? 1 : 0;
+  vin_t0 = GetTickCount();
+  FILE *f = path && path[0] ? fopen(path, "r") : NULL;
+  char line[256];
+  while (f && vin_n < 256 && fgets(line, sizeof line, f)) {
+    char what[16] = "";
+    long at = 0, a = 0, b = 0, s[4] = {0};
+    if (line[0] == '#' || sscanf(line, "%li %15s", &at, what) < 2) continue;
+    VinStep *v = &vin[vin_n];
+    memset(v, 0, sizeof *v);
+    v->at = (DWORD)at;
+    if (!strcmp(what, "key") && sscanf(line, "%*s %*s %li %li", &a, &b) == 2) v->kind = VIN_KEY, v->vk = (int)a, v->ms = (DWORD)b;
+    else if (!strcmp(what, "pad") && sscanf(line, "%*s %*s %li %li %li %li %li %li", &a, &b, &s[0], &s[1], &s[2], &s[3]) >= 2) {
+      v->kind = VIN_PAD, v->bits = (u32)a, v->ms = (DWORD)b;
+      for (int k = 0; k < 4; k++) v->sticks[k] = (s16)(s[k] > 32767 ? 32767 : s[k] < -32767 ? -32767 : s[k]);
+    } else if (!strcmp(what, "press") && sscanf(line, "%*s %*s %li", &a) == 1) v->kind = VIN_PRESS, v->vk = (int)a;
+    else continue;
+    vin_n++;
+  }
+  if (f) fclose(f);
+}
+
+static bool vin_now(const VinStep *v) { // held now
+  DWORD t = GetTickCount() - vin_t0;
+  return t >= v->at && t < v->at + v->ms;
+}
+
+bool dl_test_front(void) {
+  if (vin_state < 0) vin_read();
+  return vin_state > 0;
+}
+
+bool dl_in_front(void) { return dl_test_front() || GetForegroundWindow() == dl_hwnd; }
+
+// A key held: the real keyboard (GetAsyncKeyState), or a virtual one of the tests.
+bool dl_key_held(int vk) {
+  if (vin_state < 0) vin_read();
+  for (int k = 0; k < vin_n; k++)
+    if (vin[k].kind == VIN_KEY && vin[k].vk == vk && vin_now(&vin[k])) return true;
+  return vk && GetAsyncKeyState(vk) < 0;
+}
+
+// Each turn (dl_pad_poll): the keys pressed once that are due.
+static void vin_follow(void) {
+  if (vin_state < 0) vin_read();
+  for (int k = 0; k < vin_n; k++) {
+    VinStep *v = &vin[k];
+    if (v->kind != VIN_PRESS || v->done || GetTickCount() - vin_t0 < v->at) continue;
+    v->done = true;
+    dl_input_used(DL_IN_KEYS);
+    if (dl_mode == M_GAME) dl_game_key(v->vk);
+    else dl_key(v->vk);
+  }
+}
+
+// The virtual pad of the tests: as a connected XInput pad (id 15) from its first line on (so that no
+// controller seems to go away between two lines), holding what its lines hold now.
+static bool vin_pad(DlPadRead *out) {
+  u32 bits = 0;
+  s16 st[4] = {0};
+  bool any = false;
+  for (int k = 0; k < vin_n; k++) {
+    if (vin[k].kind != VIN_PAD || GetTickCount() - vin_t0 < vin[k].at) continue;
+    any = true;
+    if (!vin_now(&vin[k])) continue;
+    bits |= vin[k].bits;
+    for (int s = 0; s < 4; s++)
+      if (vin[k].sticks[s]) st[s] = vin[k].sticks[s];
+  }
+  if (!any) return false;
+  if (st[1] > 16000) bits |= STICK_UP;
+  if (st[1] < -16000) bits |= STICK_DOWN;
+  if (st[0] < -16000) bits |= STICK_LEFT;
+  if (st[0] > 16000) bits |= STICK_RIGHT;
+  *out = (DlPadRead){bits, st[0], st[1], st[2], st[3], 15};
+  return true;
+}
+
 // Every connected XInput pad merged into one, so it does not matter which slot the real one sits in
 // (each one also in pads_now, for the players); empty slots are probed again once a second only
 // (probing them on every picture is slow).
@@ -370,6 +481,12 @@ static u32 xinput_poll(void) {
     int id = dl_xinput_id(slot);
 #endif
     if (pads_n < PADS_MAX) pads_now[pads_n++] = (DlPadRead){r, g->sThumbLX, g->sThumbLY, g->sThumbRX, g->sThumbRY, id};
+  }
+  DlPadRead v;
+  if (pads_n < PADS_MAX && vin_pad(&v)) {
+    xinput_present = true;
+    raw |= v.raw;
+    pads_now[pads_n++] = v;
   }
   return raw;
 }
@@ -492,6 +609,28 @@ static void seats_follow(const int *ids, const u32 *used, int n, bool p2_first) 
   }
 }
 
+// A controller that goes away in play (3.03: its battery, its cable, a wireless one out of reach): the
+// pause menu opens, as on a console, when the player was playing with a controller (not the keyboard nor
+// a finger), and a note says why. Connected XInput slots and the other controllers are read every turn,
+// so it is seen at once. DL_TEST_PAD_LOST=<ms> (tests only): a controller used from the start of play,
+// gone that long after.
+static void lost_follow(void) {
+  static int was;
+  static DWORD test_at;
+  int now = pads_n + (joy_present ? 1 : 0);
+  const char *test = getenv("DL_TEST_PAD_LOST");
+  if (test && dl_mode == M_GAME && dl_started) {
+    if (!test_at) test_at = (GetTickCount() + (DWORD)atoi(test)) | 1, dl_input_kind = DL_IN_XBOX;
+    now += (int)(GetTickCount() - test_at) < 0;
+  }
+  if (now < was && dl_mode == M_GAME && dl_started && dl_input_kind != DL_IN_KEYS && !dl_touch_used) {
+    dl_pause_open();
+    dl_note(TX(T_PAD_LOST));
+    dl_log("DarkLauncher: a controller was disconnected in play, the game is paused");
+  }
+  was = now;
+}
+
 // Each turn, from dl_pad_poll: the controllers that press something take their places.
 static void seats_now(void) {
   static int p2_was = -1;
@@ -513,12 +652,13 @@ static void seats_now(void) {
   seats_follow(ids, used, n, dl_cfg.p2_pad != 0);
 }
 
+static void autofire(DlInput in[2]);
 void dl_game_input(DlInput in[2]) {
   memset(in, 0, 2 * sizeof *in);
   u32 offered = ((1u << DL_BTNS_CLASSIC) - 1) | (dl_game->extra_buttons & ~((1u << DL_BTNS_CLASSIC) - 1));
-  if (GetForegroundWindow() == dl_hwnd)
+  if (dl_in_front())
     for (int k = 0; k < DL_BTNS; k++)
-      if (dl_key_vk[k] && GetAsyncKeyState(dl_key_vk[k]) < 0) in[0].buttons |= 1u << k;
+      if (dl_key_vk[k] && dl_key_held(dl_key_vk[k])) in[0].buttons |= 1u << k;
   // the controllers (the XInput slots, the PlayStation pads; a WinMM one alone): one player has them all,
   // two have the one each took (seats_now)
   bool two = dl_game->players >= 2, joy = pads_n == 0 && joy_present;
@@ -530,8 +670,27 @@ void dl_game_input(DlInput in[2]) {
     in[p].buttons |= joy ? pad_buttons(joy_raw, true, joy_dirs & ~joy_hat) | joy_hat : pad_buttons(pr->raw, false, 0);
     if (dl_game->analog) sticks_take(&in[p], pr);
   }
+#ifdef __ANDROID__
+  if (dl_touch_pad_shown()) { // the pad on the touch screen (3.10): player 1's; with sticks, its cross is the left one
+    u32 t = dl_touch_pad_buttons();
+    in[0].buttons |= t;
+    if (dl_game->analog && !in[0].lx && !in[0].ly) {
+      in[0].lx = t & DL_RIGHT ? 32767 : t & DL_LEFT ? -32767 : 0;
+      in[0].ly = t & DL_UP ? 32767 : t & DL_DOWN ? -32767 : 0;
+    }
+  }
+#endif
+  // DL_TEST_HOLD=<DL_* bits> (tests only): those buttons held by player 1 from a second into play (once
+  // the buttons held as play starts have been let go: dl_input_release)
+  static const char *hold;
+  static bool hold_read;
+  static DWORD hold_at;
+  if (!hold_read) hold_read = true, hold = getenv("DL_TEST_HOLD");
+  if (hold && dl_started && !hold_at) hold_at = (GetTickCount() + 1000) | 1;
+  if (hold && hold_at && (int)(GetTickCount() - hold_at) >= 0) in[0].buttons |= (u32)strtoul(hold, NULL, 0);
   in[0].buttons &= offered;
   in[1].buttons &= offered;
+  autofire(in);
   if (wait_release) {
     if (in[0].buttons || in[1].buttons) {
       in[0].buttons = in[1].buttons = 0;
@@ -543,8 +702,44 @@ void dl_game_input(DlInput in[2]) {
 
 void dl_input_release(void) { wait_release = true; }
 
+// ---- autofire (3.10): a button chosen on the Autofire page is pressed and let go again and again while
+// it is held, so many times a second (a shoot'em up without tiring the thumb). Counted in the game's
+// pictures (dl_game_input is asked once for each), so the rhythm stays even: rate 0, 1 and 2 give a
+// phase of 3, 2 and 1 pictures at 60 pictures a second (10, 15 and 30 presses a second), the same time
+// at another pace. The first picture of a press is always a press.
+int dl_af_on[DL_BTNS], dl_af_rate = 1;
+
+static int af_phase(void) { // pictures pressed, then as many let go
+  static const int at60[3] = {3, 2, 1};
+  double fps = dl_game->fps > 0 ? dl_game->fps : 60;
+  int n = (int)(at60[dl_af_rate < 0 || dl_af_rate > 2 ? 1 : dl_af_rate] * fps / 60 + 0.5);
+  return n < 1 ? 1 : n;
+}
+
+const wchar_t *dl_af_show(int rate) {
+  static wchar_t out[64];
+  int keep = dl_af_rate;
+  dl_af_rate = rate;
+  double fps = dl_game->fps > 0 ? dl_game->fps : 60;
+  _snwprintf(out, 63, TX(T_AF_PER_SEC), (int)(fps / (2 * af_phase()) + 0.5));
+  out[63] = 0;
+  dl_af_rate = keep;
+  return out;
+}
+
+static void autofire(DlInput in[2]) {
+  static int held[2][DL_BTNS]; // pictures since the press, 0: not held
+  int n = af_phase();
+  for (int p = 0; p < 2; p++)
+    for (int k = 4; k < DL_BTNS; k++) {
+      u32 bit = 1u << k;
+      if (!dl_af_on[k] || !(in[p].buttons & bit)) { held[p][k] = 0; continue; }
+      if ((held[p][k]++ / n) & 1) in[p].buttons &= ~bit;
+    }
+}
+
 bool dl_turbo_held(void) {
-  if (GetForegroundWindow() == dl_hwnd && dl_key_vk[DL_BTNS] && GetAsyncKeyState(dl_key_vk[DL_BTNS]) < 0) return true;
+  if (dl_in_front() && dl_key_vk[DL_BTNS] && dl_key_held(dl_key_vk[DL_BTNS])) return true;
   return fn_held(FN_TURBO);
 }
 
@@ -605,7 +800,7 @@ static void rumble_send(int l, int r) {
 }
 
 static void rumble_follow(void) {
-  bool on = dl_cfg.rumble && dl_mode == M_GAME && dl_started && GetForegroundWindow() == dl_hwnd;
+  bool on = dl_cfg.rumble && dl_mode == M_GAME && dl_started && dl_in_front();
   int l = on ? rumble_l : 0, r = on ? rumble_r : 0;
   if (l != sent_l || r != sent_r) rumble_send(l, r);
 }
@@ -645,6 +840,7 @@ void dl_pad_poll(void) {
   static u32 prev;
   static DWORD prev_joy, repeat_at;
   static bool held;
+  vin_follow();
   pads_n = 0;
   pad_raw = xinput_poll();
   int sony_n = dl_sony_poll(pads_now + pads_n, PADS_MAX - pads_n);
@@ -656,6 +852,7 @@ void dl_pad_poll(void) {
   if (!xinput_present && !sony_present) joy_poll(); // a PlayStation pad read directly is not read again by WinMM
   else joy_present = false;
   seats_now();
+  lost_follow();
   rumble_follow();
   static u32 prev_sony;
   bool from_sony = (sony_raw & ~prev_sony) != 0;
@@ -746,8 +943,222 @@ bool dl_game_key(int vk) {
   if (digit && digits_pressed) {
     for (int k = 0; k <= DL_BTNS; k++)
       if (dl_key_vk[k] == vk) return false;
+    dl_rec_digit(digit); // (3.20) a recording gives it again before the same frame
     digits_pressed(digit);
     return true;
   }
   return false;
 }
+
+// a replay's digit key (3.20)
+void dl_digit_fire(int digit) { if (digits_pressed) digits_pressed(digit); }
+
+// ---- the pad on the touch screen (3.10, Android): a cross on the left, A B X Y on the right, L and R
+// above them, Select and Start beside these, drawn over the game in play, light so that the game shows
+// through; each finger on one presses it (several at once). Shown by itself when no controller is
+// connected and the game is not one played with the mouse (DlGame.mouse_in_game: its fingers are its
+// mouse), always, or never (the Controls page). Its pictures are made again only when a button changes.
+#ifdef __ANDROID__
+int dl_touch_pad = 0; // 0 by itself, 1 always, 2 never
+
+enum { TP_DPAD, TP_FACE_TOP, TP_FACE_BOTTOM, TP_FACE_LEFT, TP_FACE_RIGHT, TP_L, TP_R, TP_SELECT, TP_START };
+static u32 tp_held; // the game's buttons the fingers hold now (a finger lifted before it was read: once all the same)
+
+bool dl_touch_pad_shown(void) {
+  if (dl_mode != M_GAME || !dl_started || dl_touch_pad == 2) return false;
+  return dl_touch_pad == 1 || (!dl_game->mouse_in_game && !dl_win32_has_pad());
+}
+
+// The side's square (0 left, 1 right) in the window, cw x ch pixels.
+void dl_touch_pad_place(int cw, int ch, int side, int *x, int *y, int *size) {
+  int s = ch * 46 / 100, m = ch * 4 / 100;
+  *size = s;
+  *x = side ? cw - s - m * 3 / 2 : m * 3 / 2;
+  *y = ch - s - m;
+}
+
+static u32 face_bit(int where) { // the game's button in that place (DlGame.pad_layout)
+  bool xbox = dl_game->pad_layout == DL_PAD_XBOX;
+  switch (where) {
+    case TP_FACE_RIGHT: return xbox ? DL_B : DL_A;
+    case TP_FACE_BOTTOM: return xbox ? DL_A : DL_B;
+    case TP_FACE_TOP: return xbox ? DL_Y : DL_X;
+    default: return xbox ? DL_X : DL_Y;
+  }
+}
+
+// What a finger at u, v (0-1 across the side's square) presses.
+static u32 tp_hit(int side, double u, double v) {
+  if (!side) {
+    if (u >= 0.02 && u <= 0.54 && v <= 0.21) return DL_L;
+    if (u >= 0.54 && v <= 0.19) return DL_SELECT;
+    double dx = u - 0.5, dy = v - 0.6, d = sqrt(dx * dx + dy * dy);
+    if (d < 0.07 || d > 0.52) return 0;
+    u32 b = 0;
+    if (dx > 0.38 * d) b |= DL_RIGHT;
+    if (dx < -0.38 * d) b |= DL_LEFT;
+    if (dy > 0.38 * d) b |= DL_DOWN;
+    if (dy < -0.38 * d) b |= DL_UP;
+    return b;
+  }
+  if (u >= 0.46 && u <= 0.98 && v <= 0.21) return DL_R;
+  if (u <= 0.46 && v <= 0.19) return DL_START;
+  static const double at[4][2] = {{0.5, 0.36}, {0.5, 0.84}, {0.26, 0.6}, {0.74, 0.6}};
+  int best = -1;
+  double best_d = 0.17;
+  for (int k = 0; k < 4; k++) {
+    double dx = u - at[k][0], dy = v - at[k][1], d = sqrt(dx * dx + dy * dy);
+    if (d < best_d) best_d = d, best = k;
+  }
+  return best < 0 ? 0 : face_bit(TP_FACE_TOP + best);
+}
+
+// The buttons the fingers hold, read once a picture (dl_game_input).
+u32 dl_touch_pad_buttons(void) {
+  POINT f[10];
+  int n = dl_win32_fingers(f, 10);
+  RECT rc;
+  GetClientRect(dl_hwnd, &rc);
+  u32 b = 0;
+  for (int k = 0; k < n; k++)
+    for (int side = 0; side < 2; side++) {
+      int x, y, s;
+      dl_touch_pad_place(rc.right, rc.bottom, side, &x, &y, &s);
+      if (s > 0 && f[k].x >= x - s / 8 && f[k].x < x + s + s / 8 && f[k].y >= y - s / 8 && f[k].y < y + s + s / 8)
+        b |= tp_hit(side, (double)(f[k].x - x) / s, (double)(f[k].y - y) / s);
+    }
+  if (b) dl_touch_used = true; // (the footer and the prompts: a finger)
+  if (b != tp_held) dl_dirty = true;
+  tp_held = b;
+  return b;
+}
+
+// ---- its pictures: shapes by their distance (smooth edges), the words through GDI as a mask
+static double tp_rbox(double px, double py, double x0, double y0, double x1, double y1, double r) {
+  double cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
+  double qx = fabs(px - cx) - hx + r, qy = fabs(py - cy) - hy + r, ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
+  return sqrt(ox * ox + oy * oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - r;
+}
+
+typedef struct { int kind; double a, b, c, d, r; u32 bit; const wchar_t *label; } TpShape; // kind 0 a disc (a, b, r), 1 a rounded box
+
+static int tp_shapes(int side, TpShape *out) {
+  int n = 0;
+  if (!side) {
+    out[n++] = (TpShape){1, 0.06, 0.04, 0.5, 0.17, 0.065, DL_L, L"L"};
+    out[n++] = (TpShape){1, 0.6, 0.06, 0.94, 0.15, 0.045, DL_SELECT, L"SELECT"};
+    out[n++] = (TpShape){1, 0.38, 0.24, 0.62, 0.48, 0.05, DL_UP, NULL};
+    out[n++] = (TpShape){1, 0.38, 0.72, 0.62, 0.96, 0.05, DL_DOWN, NULL};
+    out[n++] = (TpShape){1, 0.14, 0.48, 0.38, 0.72, 0.05, DL_LEFT, NULL};
+    out[n++] = (TpShape){1, 0.62, 0.48, 0.86, 0.72, 0.05, DL_RIGHT, NULL};
+    out[n++] = (TpShape){1, 0.38, 0.48, 0.62, 0.72, 0.0, 0, NULL};
+  } else {
+    static const wchar_t *const names[] = {L"A", L"B", L"X", L"Y"};
+    out[n++] = (TpShape){1, 0.5, 0.04, 0.94, 0.17, 0.065, DL_R, L"R"};
+    out[n++] = (TpShape){1, 0.06, 0.06, 0.4, 0.15, 0.045, DL_START, L"START"};
+    static const double at[4][2] = {{0.5, 0.36}, {0.5, 0.84}, {0.26, 0.6}, {0.74, 0.6}};
+    for (int k = 0; k < 4; k++) {
+      u32 bit = face_bit(TP_FACE_TOP + k);
+      int name = bit == DL_A ? 0 : bit == DL_B ? 1 : bit == DL_X ? 2 : 3;
+      out[n++] = (TpShape){0, at[k][0], at[k][1], 0, 0, 0.115, bit, names[name]};
+    }
+  }
+  return n;
+}
+
+// The side's picture, s x s pixels 0xAARRGGBB premultiplied (white, light; a held button brighter);
+// *changed: it was drawn again since the last call for that side.
+const u32 *dl_touch_pad_picture(int side, int s, bool *changed) {
+  static u32 *pic[2];
+  static int made_s[2];
+  static u32 made_held[2] = {~0u, ~0u};
+  static int made_layout[2] = {-1, -1};
+  side = side ? 1 : 0;
+  *changed = false;
+  if (s < 16) return NULL;
+  u32 mine = tp_held & (side ? (DL_A | DL_B | DL_X | DL_Y | DL_R | DL_START) : (DL_UP | DL_DOWN | DL_LEFT | DL_RIGHT | DL_L | DL_SELECT));
+  if (pic[side] && made_s[side] == s && made_held[side] == mine && made_layout[side] == dl_game->pad_layout) return pic[side];
+  free(pic[side]);
+  pic[side] = calloc((size_t)s * s, 4);
+  if (!pic[side]) return NULL;
+  made_s[side] = s, made_held[side] = mine, made_layout[side] = dl_game->pad_layout;
+  *changed = true;
+  TpShape sh[8];
+  int n = tp_shapes(side, sh);
+  // the words, white on black in a picture of the same size, as their opacity
+  u8 *words = calloc((size_t)s * s, 1);
+  HDC dc = CreateCompatibleDC(NULL);
+  BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), s, -s, 1, 32}};
+  void *bits = NULL;
+  HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+  if (words && bmp && bits) {
+    HGDIOBJ ob = SelectObject(dc, bmp);
+    memset(bits, 0, (size_t)s * s * 4);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    SetTextAlign(dc, TA_CENTER | TA_TOP);
+    for (int k = 0; k < n; k++) {
+      if (!sh[k].label) continue;
+      bool small = lstrlenW(sh[k].label) > 1;
+      int fh = (int)(s * (small ? 0.055 : 0.11));
+      HFONT f = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Verdana");
+      HGDIOBJ of = SelectObject(dc, f);
+      double cx = sh[k].kind ? (sh[k].a + sh[k].c) / 2 : sh[k].a, cy = sh[k].kind ? (sh[k].b + sh[k].d) / 2 : sh[k].b;
+      TextOutW(dc, (int)(cx * s), (int)(cy * s) - fh * 6 / 10, sh[k].label, lstrlenW(sh[k].label));
+      SelectObject(dc, of);
+      DeleteObject(f);
+    }
+    GdiFlush();
+    for (size_t i = 0; i < (size_t)s * s; i++) words[i] = (u8)((((u32 *)bits)[i] >> 8) & 255);
+    SelectObject(dc, ob);
+  }
+  if (bmp) DeleteObject(bmp);
+  if (dc) DeleteDC(dc);
+  double px = 1.0 / s, ring = 2.5 * px > 0.006 ? 2.5 * px : 0.006;
+  for (int y = 0; y < s; y++)
+    for (int x = 0; x < s; x++) {
+      double u = (x + 0.5) / s, v = (y + 0.5) / s, fill = 0, edge = 0;
+      for (int k = 0; k < n; k++) {
+        double d = sh[k].kind ? tp_rbox(u, v, sh[k].a, sh[k].b, sh[k].c, sh[k].d, sh[k].r) : sqrt((u - sh[k].a) * (u - sh[k].a) + (v - sh[k].b) * (v - sh[k].b)) - sh[k].r;
+        double in = 0.5 - d / px;
+        in = in < 0 ? 0 : in > 1 ? 1 : in;
+        double a = in * (sh[k].bit && (mine & sh[k].bit) ? 0.55 : 0.2);
+        if (a > fill) fill = a;
+        double e = 0.5 - (fabs(d + ring / 2) - ring / 2) / px; // a line along the edge, inside
+        e = (e < 0 ? 0 : e > 1 ? 1 : e) * 0.55;
+        if (e > edge) edge = e;
+      }
+      double a = fill + edge * (1 - fill);
+      double w = words ? words[(size_t)y * s + x] / 255.0 * 0.9 : 0;
+      a = w + a * (1 - w);
+      u32 c = (u32)(a * 255 + 0.5);
+      pic[side][(size_t)y * s + x] = c << 24 | c << 16 | c << 8 | c;
+    }
+  free(words);
+  return pic[side];
+}
+
+// Through GDI (the graphics card off): both sides over the picture.
+void dl_touch_pad_draw(HDC dc, int cw, int ch) {
+  for (int side = 0; side < 2; side++) {
+    int x, y, s;
+    bool changed;
+    dl_touch_pad_place(cw, ch, side, &x, &y, &s);
+    const u32 *p = dl_touch_pad_picture(side, s, &changed);
+    if (!p) continue;
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), s, -s, 1, 32}};
+    void *bits = NULL;
+    HDC src = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bmp && bits) {
+      memcpy(bits, p, (size_t)s * s * 4);
+      HGDIOBJ old = SelectObject(src, bmp);
+      BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+      AlphaBlend(dc, x, y, s, s, src, 0, 0, s, s, bf);
+      SelectObject(src, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    DeleteDC(src);
+  }
+}
+#endif

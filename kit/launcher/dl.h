@@ -11,7 +11,7 @@
 
 // The version of DarkLauncher (CHANGELOG.md): 1.01, 1.02... for improvements; the first number moves
 // (2.0) when a game has to change its code for it.
-#define DL_VERSION "3.01"
+#define DL_VERSION "3.41"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -61,8 +61,16 @@ enum { DL_LOOK_PIXELS, DL_LOOK_RETRO3D, DL_LOOK_MODERN }; // DlGame.look (2.81):
 enum { DL_HIDE_CRT = 1 << 0, DL_HIDE_SCANLINES = 1 << 1, DL_HIDE_TURBO = 1 << 2, DL_HIDE_GAMES = 1 << 3 }; // GAMES (2.71): no "Other games"
 
 // A picture laid over the game's (high-resolution text, a panel...): w x h pixels 0xAARRGGBB, colours
-// already multiplied by their opacity, at x,y in the window.
-typedef struct { const uint32_t *pixels; int x, y, w, h; } DlOverlay;
+// already multiplied by their opacity, at x,y in the window. serial (3.41, optional): 0, the pixels are
+// taken again each time; otherwise a number the game changes whenever these pixels change, and
+// DarkLauncher sends them to the graphics card (or copies them for GDI) again only when the pointer,
+// the size or the number changed (x and y may move freely). Kahna keeps its overlays and gives the same
+// ones again: a weak computer saves the copy of each one every picture.
+typedef struct {
+  const uint32_t *pixels;
+  int x, y, w, h;
+  unsigned serial;
+} DlOverlay;
 
 // Styles of DlTheme: what DarkLauncher draws itself, chosen to match the game's art direction. 0 is
 // always DarkLauncher's own.
@@ -132,7 +140,9 @@ typedef struct DlGame {
   // The player starts the game for the first time without a session to take up (the game has been
   // running behind the setup screen until then: an emulator resets the machine here). May be NULL.
   void (*begin)(void);
-  void (*quit)(void);              // the program closes (after the session is kept); may be NULL
+  // The program closes (after the session is kept); may be NULL. Also at the end of --ui-audit,
+  // --gpu-check and --bench when the game asks for it (quit_in_checks, 3.13).
+  void (*quit)(void);
   // After a crash (the program did not close normally last time), DarkLauncher starts in safe mode for
   // that run: software display, no HDR, no CRT filter, no vertical sync, in a window, and a page that
   // offers to go on, to resume the latest automatic save or to restart normally. safe_mode, if given,
@@ -313,6 +323,11 @@ typedef struct DlGame {
   // sync and tearing, smooth motion, the pace, run-ahead, the drawing path), so that a player's report of
   // lag tells its cause. NULL: the line goes to the error output (Linux's terminal, Android's log).
   void (*log)(const char *line);
+  // ---- quit() at the end of the checks too (3.13, optional): --ui-audit, --gpu-check and --bench, once
+  // start() said yes, for a game running on a thread of its own, which stops it there. Nothing of the
+  // player's is saved in a check: quit() asks dl_checking() before writing anything (saves, SRAM...).
+  // false: as before 3.12, quit() only when the program closes.
+  bool quit_in_checks;
 } DlGame;
 
 // ---- pages: lists of rows, drawn and handled by DarkLauncher
@@ -412,6 +427,62 @@ bool dl_show_achievements(void (*closed)(void));
 // (a button, a shortcut, one of dl_function's: theirs first). NULL: none.
 void dl_digits(void (*pressed)(int digit));
 bool dl_unlocked(const char *id);
+
+// ---- cheats (3.10, optional): the game's codes (infinite lives, every weapon, a level chosen...) as rows
+// of a page of their own, "Cheats", with an entry in the bar and a row in the pause menu (Back comes back
+// to it). DL_SWITCH and DL_CHOICE rows whose values the game reads (frame() sees a change at once),
+// DL_ACTION rows too; kept in the settings file only if the game makes their values settings
+// (dl_setting), otherwise off again at each start. While one of their values is not 0, achievements are
+// not unlocked (dl_unlock does nothing), and the page says so. In setup(), once; at most 32 rows, which
+// stay valid while the program runs.
+void dl_cheats(const DlRow *rows, int count);
+bool dl_cheats_on(void); // one of the cheats' values is not 0
+// ---- the game's enhancements (3.30, optional): what the port adds to the original game (widescreen,
+// 60 FPS, instant text, aids, fixes of the original's bugs, a difficulty...) as rows of a page of their
+// own, "Enhancements", with an entry in the bar, and a preset row at its top: "Remaster" (each row at the
+// value the game gives for it; the default at the first start) or "Original" (the game as it was),
+// "Custom" (3.31: the player's own set, kept, given back when Custom is chosen again). kind says what a
+// row changes:
+//   DL_ENH_IMAGE, DL_ENH_COMFORT, DL_ENH_AID: at `remaster` in Remaster, at `original` in Original;
+//   DL_ENH_FIX: a fix of a bug of the original game, the same way (on in Remaster, off in Original:
+//     for the purists, and so that a replay of the original stays comparable);
+//   DL_ENH_GAMEPLAY: balance, an easier difficulty, story, and whatever could make an achievement come
+//     for free (a new game+ carrying money and items over, a randomizer putting a strong item early):
+//     no preset changes it (3.31; 3.30 set it to `original`), and while it is not at `original` no
+//     achievement unlocks (as with a cheat);
+//   DL_ENH_CHALLENGE (3.31): only harder (stronger enemies, less help): no preset changes it, and the
+//     achievements stay possible. The game chooses between the two for each row (3.32: as Kahna noted).
+// Each such row is a DL_SWITCH, DL_CHOICE or DL_BAR whose value the game reads (frame() sees a change at
+// once; its run() is called after a change, a preset's too; its show() and more() are kept, DarkLauncher's
+// note added after more()), kept in the settings file under `name` (DarkLauncher calls dl_setting itself;
+// "Defaults" brings Remaster back, the gameplay and challenge rows to `original`). A DL_PAGE or DL_ACTION
+// row (a sub-page, a button) may be among them: shown as it is, outside the presets. In setup(), once; at
+// most 32 enhancements, which stay valid while the program runs. A fix the port needs to run is not one
+// of them: it is always on. A --record keeps their values, and its --replay gives them back (3.31).
+enum { DL_ENH_IMAGE, DL_ENH_COMFORT, DL_ENH_AID, DL_ENH_FIX, DL_ENH_GAMEPLAY, DL_ENH_CHALLENGE };
+typedef struct DlEnhancement {
+  DlRow row;          // its row (label, help, value, max...)
+  const char *name;   // its setting's name in the settings file
+  int kind;           // DL_ENH_*
+  int original;       // its value in the game as it was
+  int remaster;       // its value in Remaster (DL_ENH_GAMEPLAY, DL_ENH_CHALLENGE: not used)
+  // (3.31) its value is taken when the game starts again (a game reloaded, "Restart"), not at once:
+  // DarkLauncher says so under its help
+  bool on_reset;
+} DlEnhancement;
+void dl_enhancements(const DlEnhancement *list, int count);
+bool dl_enhancements_original(void); // every enhancement at its original value: the game as it was (a speedrun's check)
+// ---- guides (3.10, optional): the game's manual, its maps, a walkthrough... on a page "Guide", with an
+// entry in the bar and a row in the pause menu. path: a picture next to the program (.png, .jpg, .jpeg,
+// .gif, .bmp), shown by DarkLauncher (in the page's preview, then the whole screen: larger with Enter or A,
+// moved with the arrows, back with Esc or B), on every system; another file next to the program (a PDF...),
+// opened by the system's own program (not on Android); or a web page ("https://..."), opened in the
+// browser. In setup(), once; at most 16, valid while the program runs.
+typedef struct DlGuide {
+  const wchar_t *const *label, *const *help; // DlTexts
+  const char *path;
+} DlGuide;
+void dl_guides(const DlGuide *list, int count);
 
 // ---- packs and mods (optional): folders, or files of the game's kinds, that the player drops into a
 // folder; a page turns each on or off and orders them (the ones above come before the ones below)
@@ -571,6 +642,9 @@ bool dl_pick_files(int kind, const char *dest, void (*done)(int result, const ch
 
 // Runs the program: window, setup screen, game. Returns the exit code.
 int dl_run(const DlGame *game, int argc, char **argv);
+// (3.12) true during --ui-audit, --gpu-check and --bench: checks, where nothing of the player's is saved
+// (DlGame.quit_in_checks).
+bool dl_checking(void);
 
 // ---- the menus over the game (2.80): for a game that keeps its own window, renderer, pace and HDR (a
 // modern recompilation). DarkLauncher has no window nor loop then: the game's loop calls it, and lays

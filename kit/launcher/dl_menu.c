@@ -143,6 +143,7 @@ static void preset_changed(void) {
   if (id == 3) dl_cfg.ahead = 0;
   dl_dirty = true;
 }
+static const wchar_t *const *const fps_names[] = {dl_texts[T_NO], dl_texts[T_FPS_ON], dl_texts[T_FPS_DETAIL]};
 static DlRow image_rows[] = { // not const: the presets' count is set at start (DlGame.hide)
     {DL_CHOICE, dl_texts[T_PRESET], dl_texts[T_H_PRESET], &preset_pick, 3, NULL, preset_show, preset_changed},
     {DL_SWITCH, dl_texts[T_FULL], dl_texts[T_H_FULL], &dl_cfg.fullscreen, 1, NULL, NULL, full_changed},
@@ -155,7 +156,7 @@ static DlRow image_rows[] = { // not const: the presets' count is set at start (
     {DL_CHOICE, dl_texts[T_HDR], dl_texts[T_H_HDR], &dl_cfg.hdr, 4, NULL, dl_hdr_value, hdr_changed, 0, hdr_more},
 #endif
     {DL_SWITCH, dl_texts[T_VSYNC], dl_texts[T_H_VSYNC], &dl_cfg.vsync, 1},
-    {DL_SWITCH, dl_texts[T_FPS], dl_texts[T_H_FPS], &dl_cfg.show_fps, 1},
+    {DL_CHOICE, dl_texts[T_FPS], dl_texts[T_H_FPS2], &dl_cfg.show_fps, 2, fps_names}, // 2: detailed (3.10)
     {DL_ACTION, dl_texts[T_TRY], dl_texts[T_H_TRY], NULL, 0, NULL, NULL, try_it},
     {DL_ACTION, dl_texts[T_GFXDEF], dl_texts[T_H_GFXDEF], NULL, 0, NULL, NULL, picture_defaults},
     {.kind = DL_PAGE, .label = dl_texts[T_A11Y], .help = dl_texts[T_H_A11Y], .page = PG_A11Y},
@@ -921,7 +922,9 @@ static bool other_start(const OtherGame *g) {
   cmd[MAX_PATH + 2] = 0;
   STARTUPINFOW si = {sizeof si};
   PROCESS_INFORMATION pi;
-  if (!CreateProcessW(g->exe, cmd, NULL, NULL, FALSE, 0, NULL, g->dir[0] ? g->dir : NULL, &si, &pi)) return false;
+  // out of the job of the game's second program (launcher/direct/), which waits for this game only
+  if (!CreateProcessW(g->exe, cmd, NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, g->dir[0] ? g->dir : NULL, &si, &pi) &&
+      !CreateProcessW(g->exe, cmd, NULL, NULL, FALSE, 0, NULL, g->dir[0] ? g->dir : NULL, &si, &pi)) return false;
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   return true;
@@ -1158,6 +1161,54 @@ static void others_page(void) {
   if (dl_side >= at) dl_side++; // (the entry chosen stays the same)
 }
 
+// ---- the Autofire page (3.10), a row of the Controls page after the three pages of assignments: a switch
+// for each of the game's buttons but the directions, Start and Select, and the speed. Made at the end of
+// dl_menu_finish, so that no other page id moves.
+static DlRow af_rows[DL_BTNS + 1];
+static DlRow af_row = {.kind = DL_PAGE, .label = dl_texts[T_AUTOFIRE], .help = dl_texts[T_H_AUTOFIRE]};
+
+static void autofire_add(void) {
+  if (DL_NOFRAME) return; // no Controls page
+  int n = 0;
+  for (int k = 4; k < DL_BTNS; k++) {
+    if (k == 10 || k == 11 || (k >= DL_BTNS_CLASSIC && !(dl_game->extra_buttons & (1u << k)))) continue;
+    af_rows[n++] = (DlRow){.kind = DL_SWITCH, .label = dl_texts[T_BTN_UP + k], .help = dl_texts[T_H_AF_BTN], .value = &dl_af_on[k], .max = 1};
+  }
+  af_rows[n++] = (DlRow){.kind = DL_CHOICE, .label = dl_texts[T_AF_RATE], .help = dl_texts[T_H_AF_RATE], .value = &dl_af_rate, .max = 2, .show = dl_af_show};
+  af_row.page = dl_page(dl_texts[T_AUTOFIRE], af_rows, n);
+  if (af_row.page >= 0) dl_page_insert(PG_CTRL, 3, &af_row);
+#ifdef __ANDROID__
+  static const wchar_t *const *const tp_names[] = {dl_texts[T_TPAD_AUTO], dl_texts[T_TPAD_ALWAYS], dl_texts[T_TPAD_NEVER]};
+  static const DlRow tp_row = {DL_CHOICE, dl_texts[T_TPAD], dl_texts[T_H_TPAD], &dl_touch_pad, 2, tp_names}; // the pad on the touch screen
+  dl_page_insert(PG_CTRL, 4, &tp_row);
+#endif
+}
+
+// ---- the saves taken to another computer or device (3.10): a row of Settings, before Folder, opening a
+// page of Export, Import (the "exports" folder's archives; Android's picker) and that folder. Made at the
+// end of dl_menu_finish, so that no other page id moves.
+static DlRow tr_rows[3];
+static DlRow tr_row = {.kind = DL_PAGE, .label = dl_texts[T_TR], .help = dl_texts[T_H_TR]};
+
+static void transfer_add(void) {
+  int n = 0;
+  tr_rows[n++] = (DlRow){.kind = DL_ACTION, .label = dl_texts[T_TR_EXPORT], .help = dl_texts[T_H_TR_EXPORT], .run = dl_saves_export};
+#ifdef __ANDROID__
+  tr_rows[n++] = (DlRow){.kind = DL_ACTION, .label = dl_texts[T_TR_IMPORT], .help = dl_texts[T_H_TR_IMPORT], .run = dl_saves_import_pick};
+#else
+  int list = dl_list_page(dl_texts[T_TR_IMPORT], &dl_exports_list);
+  if (list >= 0) tr_rows[n++] = (DlRow){.kind = DL_PAGE, .label = dl_texts[T_TR_IMPORT], .help = dl_texts[T_H_TR_IMPORT], .page = list};
+  tr_rows[n++] = (DlRow){.kind = DL_ACTION, .label = dl_texts[T_TR_FOLDER], .help = dl_texts[T_H_TR_FOLDER], .run = dl_saves_exports_open};
+#endif
+  tr_row.page = dl_page(dl_texts[T_TR], tr_rows, n);
+  if (tr_row.page < 0) return;
+  DlPage *ps = &dl_pages[PG_SETTINGS];
+  int at = ps->n;
+  for (int k = 0; k < ps->n; k++)
+    if (ps->rows[k]->run == settings_folder) at = k;
+  dl_page_insert(PG_SETTINGS, at, &tr_row);
+}
+
 // dl_games.h's list (or a test's), at the end of dl_menu_finish.
 static void others_add(void) {
   if (dl_game->hide & DL_HIDE_GAMES) return;
@@ -1207,6 +1258,8 @@ void dl_menu_finish(void) {
     }
   }
   others_add();
+  autofire_add();
+  transfer_add();
 }
 
 // ---- rows the game takes at start only (DlRow.at_start): their values when the program started, and
@@ -1313,6 +1366,7 @@ static void open_page(int page) {
 static volatile LONG show_ach;
 static void (*show_ach_closed)(void);
 static bool ach_from_game, ach_closing;
+static int pause_page = -1, pause_page_row; // a page opened from the pause menu (3.10), and its row there
 
 bool dl_show_achievements(void (*closed)(void)) {
   if (dl_ach_page() < 0 || show_ach) return false;
@@ -1346,6 +1400,14 @@ static void page_back(void) {
     return;
   }
   ach_from_game = false;
+  if (!stack_n && pause_page >= 0 && dl_cur == pause_page) { // opened from the pause menu: back to it (3.10)
+    int row = pause_page_row;
+    pause_page = -1;
+    dl_pause_open();
+    if (dl_mode == M_PAUSE) dl_sel = row;
+    return;
+  }
+  pause_page = -1;
   if (stack_n) {
     int from = dl_cur;
     dl_cur = stack[--stack_n];
@@ -1421,8 +1483,307 @@ static void side_act(void) {
   }
 }
 
+
+// ---- a page opened from the pause menu (cheats, guide: 3.10): over the paused game, its entry of the bar
+// chosen; Back from it comes back to the pause menu (pause_page, declared before page_back)
+static void pause_page_open(int page, int row) {
+  if (page < 0) return;
+  dl_menu_open();
+  for (int k = 0; k < dl_sec_n; k++)
+    if (dl_secs[k].kind == SEC_PAGE && dl_secs[k].page == page) dl_side = k;
+  stack_n = 0;
+  open_page(page);
+  pause_page = page, pause_page_row = row;
+  dl_dirty = true;
+}
+
+// ---- cheats (dl_cheats, 3.10)
+static const DlRow *cheat_rows;
+static int cheat_n, cheat_page = -1;
+
+static const wchar_t *cheats_more(void) { // under each row's help while one is on
+  static wchar_t out[400];
+  if (!dl_cheats_on()) return L"";
+  _snwprintf(out, 399, L"\n\n%ls", TX(T_CHEATS_ON));
+  out[399] = 0;
+  return out;
+}
+
+void dl_cheats(const DlRow *rows, int count) {
+  static DlRow mine[32];
+  if (cheat_page >= 0 || !rows || count <= 0) return;
+  cheat_n = count < 32 ? count : 32;
+  for (int k = 0; k < cheat_n; k++) { // the game's rows, with the achievements' word under their help
+    mine[k] = rows[k];
+    if (!mine[k].more) mine[k].more = cheats_more;
+  }
+  cheat_rows = mine;
+  cheat_page = dl_page(dl_texts[T_CHEATS], mine, cheat_n);
+  if (cheat_page >= 0) add_section(SEC_PAGE, cheat_page, 0xE945, dl_texts[T_CHEATS], dl_texts[T_H_CHEATS]);
+}
+
+// ---- the game's enhancements (dl_enhancements, 3.30; 3.31 after Kahna's own page): their page, its
+// preset row (Remaster, Original, Custom: the player's own set, kept), a note under each row's help
+// saying what the presets do with it. Only image, comfort, aid and fix rows are in the presets; gameplay
+// and challenge rows stay as the player set them, and other rows (a DL_PAGE, a DL_ACTION) are shown only.
+static const DlEnhancement *enh;
+static int enh_n, enh_page = -1, enh_pick;      // enh_pick: 0 Remaster, 1 Original, 2 Custom
+static int enh_custom[32];                      // the Custom set (a setting each), -1: none kept for that row
+static void (*enh_run[32])(void);               // each row's own run()
+static const wchar_t *(*enh_more_game[32])(void); // each row's own more()
+static bool enh_valued(const DlEnhancement *e) {
+  return e->row.value && (e->row.kind == DL_SWITCH || e->row.kind == DL_CHOICE || e->row.kind == DL_BAR);
+}
+static bool enh_in_presets(const DlEnhancement *e) { return enh_valued(e) && e->kind <= DL_ENH_FIX; }
+static int enh_match(void) { // 0 Remaster, 1 Original, -1 neither (Custom)
+  for (int p = 0; p < 2; p++) {
+    int k = 0;
+    while (k < enh_n && (!enh_in_presets(&enh[k]) || *enh[k].row.value == (p == 0 ? enh[k].remaster : enh[k].original))) k++;
+    if (k == enh_n) return p;
+  }
+  return -1;
+}
+static const wchar_t *enh_preset_show(int v) {
+  (void)v;
+  int m = enh_match();
+  enh_pick = m < 0 ? 2 : m;
+  return TX(m == 0 ? T_ENH_REMASTER : m == 1 ? T_ENH_ORIGINAL : T_PRE_CUSTOM);
+}
+static void enh_set(int k, int v) {
+  if (v < 0 || *enh[k].row.value == v) return;
+  *enh[k].row.value = v;
+  if (enh_run[k]) enh_run[k]();
+}
+static void enh_preset_changed(void) {
+  for (int k = 0; k < enh_n; k++)
+    if (enh_in_presets(&enh[k])) enh_set(k, enh_pick == 0 ? enh[k].remaster : enh_pick == 1 ? enh[k].original : enh_custom[k]);
+  dl_dirty = true;
+}
+// a row changed by the player: the preset rows as they are now become the Custom set; then the row's own run()
+static void enh_row_changed(void) {
+  int k = dl_sel - 1; // (row 0 is the preset)
+  if (k < 0 || k >= enh_n) return;
+  if (enh_in_presets(&enh[k]))
+    for (int j = 0; j < enh_n; j++)
+      if (enh_in_presets(&enh[j])) enh_custom[j] = *enh[j].row.value;
+  if (enh_run[k]) enh_run[k]();
+}
+static const wchar_t *enh_more(void) { // under the help of the row selected: the game's own text, then what the presets do with it
+  static wchar_t out[1000];
+  int k = dl_sel - 1;
+  if (k < 0 || k >= enh_n) return L"";
+  const DlEnhancement *e = &enh[k];
+  const wchar_t *game = enh_more_game[k] ? enh_more_game[k]() : L"";
+  if (!enh_valued(e)) return game;
+  int t = e->kind == DL_ENH_GAMEPLAY ? T_ENH_NOTE_PLAY : e->kind == DL_ENH_CHALLENGE ? T_ENH_NOTE_CHAL : e->kind == DL_ENH_FIX ? T_ENH_NOTE_FIX : T_ENH_NOTE;
+  _snwprintf(out, 999, L"%ls\n\n%ls%ls%ls", game ? game : L"", TX(t), e->on_reset ? L" " : L"", e->on_reset ? TX(T_ENH_NOTE_RESET) : L"");
+  out[999] = 0;
+  return out;
+}
+
+void dl_enhancements(const DlEnhancement *list, int count) {
+  static DlEnhancement mine[32];
+  static DlRow rows[33];
+  static char custom_names[32][80];
+  if (enh_page >= 0 || !list || count <= 0) return;
+  enh_n = count < 32 ? count : 32;
+  rows[0] = (DlRow){DL_CHOICE, dl_texts[T_PRESET], dl_texts[T_H_ENH_PRESET], &enh_pick, 2, NULL, enh_preset_show, enh_preset_changed};
+  for (int k = 0; k < enh_n; k++) {
+    mine[k] = list[k];
+    rows[k + 1] = mine[k].row;
+    enh_run[k] = mine[k].row.run;
+    enh_more_game[k] = mine[k].row.more;
+    enh_custom[k] = -1;
+    if (!enh_valued(&mine[k])) continue; // (a DL_PAGE, a DL_ACTION: shown as it is)
+    rows[k + 1].run = enh_row_changed;
+    rows[k + 1].more = enh_more;
+    int hi = mine[k].row.max > 0 ? mine[k].row.max : 1;
+    // Remaster at the first start and after "Defaults"; gameplay and challenge rows at the original
+    *mine[k].row.value = mine[k].kind <= DL_ENH_FIX ? mine[k].remaster : mine[k].original;
+    if (mine[k].name) {
+      dl_setting(mine[k].name, mine[k].row.value, 0, hi, false);
+      if (mine[k].kind <= DL_ENH_FIX) { // the player's own set, kept through "Defaults"
+        snprintf(custom_names[k], sizeof custom_names[k], "%s_custom", mine[k].name);
+        dl_setting(custom_names[k], &enh_custom[k], -1, hi, true);
+      }
+    }
+  }
+  enh = mine;
+  enh_page = dl_page(dl_texts[T_ENH], rows, enh_n + 1);
+  if (enh_page >= 0) add_section(SEC_PAGE, enh_page, 0xE771, dl_texts[T_ENH], dl_texts[T_H_ENH]);
+}
+
+bool dl_enhancements_original(void) {
+  for (int k = 0; k < enh_n; k++)
+    if (enh_valued(&enh[k]) && *enh[k].row.value != enh[k].original) return false;
+  return true;
+}
+
+// a DL_ENH_GAMEPLAY row away from the original: achievements held, as with a cheat (a challenge keeps them)
+bool dl_enh_gameplay_changed(void) {
+  for (int k = 0; k < enh_n; k++)
+    if (enh[k].kind == DL_ENH_GAMEPLAY && enh_valued(&enh[k]) && *enh[k].row.value != enh[k].original) return true;
+  return false;
+}
+
+// (3.31) the enhancements' values as "name=value ..." for a recording, and given back to a replay
+int dl_enh_line(char *out, int max) {
+  int n = 0, at = 0;
+  out[0] = 0;
+  for (int k = 0; k < enh_n && at < max - 1; k++)
+    if (enh_valued(&enh[k]) && enh[k].name) {
+      at += snprintf(out + at, (size_t)(max - at), "%s%s=%d", n ? " " : "", enh[k].name, *enh[k].row.value);
+      n++;
+    }
+  return n;
+}
+void dl_enh_apply(const char *line) {
+  char name[80];
+  int v, used;
+  while (sscanf(line, " %79[^= ]=%d%n", name, &v, &used) == 2) {
+    for (int k = 0; k < enh_n; k++)
+      if (enh_valued(&enh[k]) && enh[k].name && !strcmp(enh[k].name, name)) enh_set(k, v);
+    line += used;
+  }
+}
+
+bool dl_cheats_on(void) {
+  for (int k = 0; k < cheat_n; k++)
+    if ((cheat_rows[k].kind == DL_SWITCH || cheat_rows[k].kind == DL_CHOICE || cheat_rows[k].kind == DL_BAR) && cheat_rows[k].value && *cheat_rows[k].value)
+      return true;
+  return false;
+}
+
+// ---- guides (dl_guides, 3.10): a list page; a picture in its preview, then over the whole window
+static const DlGuide *guides;
+static int guide_n, guide_page = -1;
+static HBITMAP guide_bmp;
+static int guide_bw, guide_bh, guide_of = -1; // the picture loaded, and whose
+static bool guide_view;                         // shown over the whole window
+static int guide_zoom;                          // 0: the whole picture; 1-3: twice to four times larger
+static double guide_cx = 0.5, guide_cy = 0.5;   // the middle of what is shown, across the picture
+
+static bool guide_is_url(int k) { return !strncmp(guides[k].path, "http://", 7) || !strncmp(guides[k].path, "https://", 8); }
+
+static bool guide_is_picture(int k) {
+  const char *dot = strrchr(guides[k].path, '.');
+  static const char *const exts[] = {"png", "jpg", "jpeg", "gif", "bmp"};
+  if (!dot || guide_is_url(k)) return false;
+  for (int e = 0; e < 5; e++) {
+    const char *a = dot + 1, *b = exts[e];
+    while (*a && *b && (*a | 0x20) == *b) a++, b++;
+    if (!*a && !*b) return true;
+  }
+  return false;
+}
+
+static void guide_full_path(int k, char *out) {
+  snprintf(out, MAX_PATH, "%s%s", dl_base_dir, guides[k].path);
+  for (char *c = out + strlen(dl_base_dir); *c; c++)
+    if (*c == '/' || *c == '\\') *c = DL_SEPC;
+}
+
+static HBITMAP guide_picture(int k) { // loaded once while it is the one shown
+  if (k == guide_of) return guide_bmp;
+  if (guide_bmp) DeleteObject(guide_bmp);
+  guide_bmp = NULL, guide_of = k, guide_bw = guide_bh = 0;
+  if (k < 0 || k >= guide_n || !guide_is_picture(k)) return NULL;
+  char path[MAX_PATH];
+  guide_full_path(k, path);
+  guide_bmp = dl_picture_load(path, &guide_bw, &guide_bh);
+  return guide_bmp;
+}
+
+static void guide_open(void) {}
+static int guide_count(void) { return guide_n; }
+static void guide_row(int k, wchar_t *label, wchar_t *value) {
+  lstrcpynW(label, dl_tr(guides[k].label), 64);
+  value[0] = 0;
+}
+static const wchar_t *guide_help(int k) {
+  static wchar_t out[1024];
+  _snwprintf(out, 1023, L"%ls\n\n%ls", guides[k].help ? dl_tr(guides[k].help) : L"", TX(guide_is_picture(k) ? T_GD_H_PICTURE : T_GD_H_OPEN));
+  out[1023] = 0;
+  return out;
+}
+static void guide_enter(int k) {
+  if (guide_is_picture(k)) {
+    if (!guide_picture(k)) { dl_note(TX(T_GD_FAIL)); return; }
+    guide_view = true, guide_zoom = 0, guide_cx = guide_cy = 0.5;
+    dl_dirty = true;
+    return;
+  }
+  char path[MAX_PATH];
+  if (guide_is_url(k)) snprintf(path, sizeof path, "%s", guides[k].path);
+  else guide_full_path(k, path);
+#ifdef __ANDROID__
+  if (!guide_is_url(k)) { dl_note(TX(T_GD_FAIL)); return; } // (another program cannot read the app's files)
+#endif
+  if ((intptr_t)ShellExecuteA(NULL, "open", path, NULL, NULL, SW_SHOWNORMAL) <= 32) dl_note(TX(T_GD_FAIL));
+}
+static bool guide_preview(void *dcv, int k, double x0, double y0, double x1, double y1) {
+  HBITMAP b = guide_picture(k);
+  if (!b || guide_bw <= 0 || guide_bh <= 0) return false;
+  dl_draw_picture((HDC)dcv, b, guide_bw, guide_bh, x0, y0, x1, y1);
+  return true;
+}
+static const DlList guide_list = {guide_open, guide_count, guide_row, guide_help, guide_enter, NULL, NULL, NULL, guide_preview};
+
+void dl_guides(const DlGuide *list, int count) {
+  if (guide_page >= 0 || !list || count <= 0) return;
+  guides = list;
+  guide_n = count < 16 ? count : 16;
+  guide_page = dl_list_page(dl_texts[T_GUIDE], &guide_list);
+  if (guide_page >= 0) add_section(SEC_PAGE, guide_page, 0xE736, dl_texts[T_GUIDE], dl_texts[T_H_GUIDE]);
+}
+
+// The picture over the whole window: fitted, then 2 to 4 times larger around (guide_cx, guide_cy); a line
+// of help at the bottom. Opaque black around it (in both passes of the graphics card's layer).
+static void draw_guide_view(HDC dc, int cw, int ch) {
+  RECT all = {0, 0, cw, ch};
+  FillRect(dc, &all, GetStockObject(BLACK_BRUSH));
+  if (guide_bmp && guide_bw > 0 && guide_bh > 0) {
+    double fit = (double)cw / guide_bw < (double)ch / guide_bh ? (double)cw / guide_bw : (double)ch / guide_bh;
+    double s = fit * (1 + guide_zoom);
+    double vw = cw / s, vh = ch / s; // what is seen, in the picture's pixels
+    if (vw > guide_bw) vw = guide_bw;
+    if (vh > guide_bh) vh = guide_bh;
+    double sx = guide_cx * guide_bw - vw / 2, sy = guide_cy * guide_bh - vh / 2;
+    sx = sx < 0 ? 0 : sx > guide_bw - vw ? guide_bw - vw : sx;
+    sy = sy < 0 ? 0 : sy > guide_bh - vh ? guide_bh - vh : sy;
+    guide_cx = (sx + vw / 2) / guide_bw, guide_cy = (sy + vh / 2) / guide_bh; // (kept inside)
+    int dw = (int)(vw * s + 0.5), dh = (int)(vh * s + 0.5);
+    HDC src = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(src, guide_bmp);
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, NULL);
+    StretchBlt(dc, (cw - dw) / 2, (ch - dh) / 2, dw, dh, src, (int)sx, (int)sy, (int)(vw + 0.5), (int)(vh + 0.5), SRCCOPY);
+    SelectObject(src, old);
+    DeleteDC(src);
+  }
+  const wchar_t *how = TX(T_GD_VIEW);
+  ui_rect_alpha(dc, -ui_ox / ui_s, 376, (cw - ui_ox) / ui_s + 1, 400 + ui_oy / ui_s + 1, RGB(0, 0, 0), 170);
+  ui_text_fit(dc, 320, 379, how, ui_tint(RGB(200, 216, 250)), TA_CENTER, 600);
+}
+
+static bool guide_key(int vk) { // a key while the picture is shown; true: used
+  if (!guide_view) return false;
+  double step = 0.25 / (1 + guide_zoom);
+  switch (vk) {
+    case VK_ESCAPE: case VK_BACK: guide_view = false; break;
+    case VK_RETURN: guide_zoom = (guide_zoom + 1) % 4; break;
+    case VK_DELETE: case VK_F2: guide_zoom = guide_zoom > 0 ? guide_zoom - 1 : 0; break;
+    case VK_LEFT: guide_cx -= step; break;
+    case VK_RIGHT: guide_cx += step; break;
+    case VK_UP: guide_cy -= step; break;
+    case VK_DOWN: guide_cy += step; break;
+  }
+  dl_dirty = true;
+  return true;
+}
+
 // ---- the pause menu: a panel over the paused game
-enum { PA_RESUME, PA_SAVE, PA_LOAD, PA_SHOT, PA_SETTINGS, PA_QUIT, PA_COUNT };
+enum { PA_RESUME, PA_SAVE, PA_LOAD, PA_SHOT, PA_CHEATS, PA_GUIDE, PA_SETTINGS, PA_QUIT, PA_COUNT }; // (cheats and guide: 3.10)
 static int pa_items[PA_COUNT + DL_MAX_FUNCS], pa_n; // the rows shown (without save states: no save and load); PA_COUNT + k: the game's function k
 #define PA_X0 192.0
 #define PA_X1 448.0
@@ -1435,6 +1796,7 @@ static void pause_rows(void) {
       for (int f = 0; f < dl_func_n; f++)
         if (dl_funcs[f].in_pause) pa_items[pa_n++] = PA_COUNT + f;
     if (k == PA_SHOT && dl_over) continue; // over the game: the picture is the game's, and so are its screenshots
+    if ((k == PA_CHEATS && cheat_page < 0) || (k == PA_GUIDE && guide_page < 0)) continue;
     if ((k != PA_SAVE && k != PA_LOAD) || (dl_game->save_state && dl_game->load_state)) pa_items[pa_n++] = k;
   }
 }
@@ -1464,6 +1826,8 @@ static void pause_act(int dir, bool enter) {
       else { dl_play(); dl_notef(TX(T_M_LOADED), dl_slot); }
       break;
     case PA_SHOT: dl_screenshot(); break; // the picture of the game alone, without this menu
+    case PA_CHEATS: pause_page_open(cheat_page, dl_sel); break;
+    case PA_GUIDE: pause_page_open(guide_page, dl_sel); break;
     case PA_SETTINGS: dl_menu_open(); break;
     case PA_QUIT: dl_running = false; break;
   }
@@ -1488,7 +1852,8 @@ static void draw_pause(HDC dc, int cw, int ch) {
     double y = y0 + r * ROW_H;
     bool sel = dl_sel == r, slot_row = it == PA_SAVE || it == PA_LOAD;
     const wchar_t *label = it >= PA_COUNT ? dl_tr(dl_funcs[it - PA_COUNT].label) : it == PA_RESUME ? TX(T_RESUME) : it == PA_SAVE ? TX(T_HK_SAVE)
-                         : it == PA_LOAD ? TX(T_HK_LOAD) : it == PA_SHOT ? TX(T_HK_SHOT) : it == PA_SETTINGS ? TX(T_PA_SETTINGS) : TX(T_QUIT);
+                         : it == PA_LOAD ? TX(T_HK_LOAD) : it == PA_SHOT ? TX(T_HK_SHOT) : it == PA_SETTINGS ? TX(T_PA_SETTINGS)
+                         : it == PA_CHEATS ? TX(T_CHEATS) : it == PA_GUIDE ? TX(T_GUIDE) : TX(T_QUIT);
     if (sel) ui_cursor(dc, PA_X0 + 3, y - 1, PA_X1 - 3, y + ROW_H - 2);
     ui_text_fit(dc, PA_X0 + 12, y, label, sel ? COL_SEL : ui_tint(RGB(240, 242, 255)), TA_LEFT, (slot_row ? PA_VAL0 : PA_X1 - 6) - PA_X0 - 16);
     if (slot_row) { // the slot, changed with Left and Right
@@ -1521,6 +1886,11 @@ static void draw_pause(HDC dc, int cw, int ch) {
   DrawTextW(dc, note, -1, &need, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
   if (need.bottom > r.bottom) ui_audit_note("pause note overflows", note);
   DrawTextW(dc, note, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+  // under the panel: the time played (3.10)
+  int secs = dl_play_total();
+  _snwprintf(line, 159, TX(T_PLAY_TIME), secs / 3600, secs / 60 % 60);
+  line[159] = 0;
+  ui_text(dc, f_help_small, (PA_X0 + PA_X1) / 2, y1 + 4, line, ui_tint(RGB(200, 216, 250)), TA_CENTER);
   dl_prev_w = 0;
 }
 
@@ -1529,6 +1899,7 @@ void dl_key(int vk) {
   if (dl_wait) { dl_wait_key(vk); return; }
   if (dl_mode == M_PAGE && dl_cur == PG_SAVES && dl_saves_key(vk)) return; // a slot's name being typed
   if (dl_mode == M_PAGE && dl_packs_key(vk)) return;                          // a pack moved up or down
+  if (dl_mode == M_PAGE && guide_key(vk)) return;                             // a guide's picture shown (3.10)
   if (dl_mode == M_TRY) { dl_mode = M_PAGE; return; }
   if (vk == VK_UP || vk == VK_DOWN) dl_beep(0);
   else if (vk == VK_RETURN || vk == VK_LEFT || vk == VK_RIGHT) dl_beep(1);
@@ -1729,6 +2100,14 @@ void dl_draw_menu(HDC wdc) {
   ui_oy = (int)((ch - 400 * ui_s) / 2);
   ui_fonts();
   HDC dc = mem;
+  if (guide_view && dl_mode != M_PAGE) guide_view = false; // (the page left another way)
+  if (guide_view) { // a guide's picture over the whole window (3.10)
+    draw_guide_view(dc, cw, ch);
+    if (dl_layer) GdiFlush();
+    else BitBlt(wdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    dl_prev_w = 0;
+    return;
+  }
   if (dl_mode == M_TRY || dl_mode == M_PAUSE) {
     if (dl_mode == M_TRY) draw_try(dc, cw, ch);
     else draw_pause(dc, cw, ch);
@@ -1862,6 +2241,7 @@ void dl_draw_preview(HDC wdc) {
 void dl_menu_mouse(int mx, int my, bool click) {
   if (dl_wait) return;
   if (dl_mode == M_TRY) { if (click) dl_key(VK_RETURN); return; }
+  if (guide_view) { if (click) dl_key(VK_ESCAPE); return; } // a click (a tap) closes the picture (3.10)
   double lx = (mx - ui_ox) / ui_s, ly = (my - ui_oy) / ui_s;
   if (dl_mode == M_PAUSE) {
     double y0 = pa_y0();
@@ -2101,6 +2481,20 @@ int dl_audit(void) {
         dl_save_png(path, dl_menu_bits, rc.right, rc.bottom);
       }
     }
+    for (int g = 0; g < guide_n; g++) // a guide's first picture over the whole window, twice larger (3.10)
+      if (guide_is_picture(g) && guide_picture(g)) {
+        dl_mode = M_PAGE;
+        dl_cur = guide_page;
+        guide_view = true, guide_zoom = 1, guide_cx = guide_cy = 0.5;
+        dl_draw_menu(wdc);
+        guide_view = false;
+        if (dl_menu_bits) {
+          GetClientRect(dl_hwnd, &rc);
+          snprintf(path, sizeof path, "%s" DL_SEP "%d_guide_view.png", dl_audit_dir, l);
+          dl_save_png(path, dl_menu_bits, rc.right, rc.bottom);
+        }
+        break;
+      }
   }
   if (DL_UPDATE_ON) { // a newer version found (2.99): "Update" under Play, selected, in each language
     dl_update_sample();

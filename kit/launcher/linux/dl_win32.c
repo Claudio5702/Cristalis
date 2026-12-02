@@ -1016,6 +1016,37 @@ bool dl_win32_pick(int kind, const char *dest) {
   return true;
 }
 
+// ---- the fingers on the screen (3.10, the pad on the touch screen): each one where it is; one lifted
+// before it was read once is kept for one read more (a tap between two pictures)
+static struct { SDL_FingerID id; float x, y; bool used, up, read; } fingers[10];
+
+static void finger_event(const SDL_TouchFingerEvent *t, Uint32 type) {
+  int k = 0;
+  while (k < 10 && !(fingers[k].used && fingers[k].id == t->fingerID)) k++;
+  if (type == SDL_EVENT_FINGER_DOWN && k == 10)
+    for (k = 0; k < 10 && fingers[k].used; k++) {}
+  if (k == 10) return;
+  if (type == SDL_EVENT_FINGER_DOWN) fingers[k].id = t->fingerID, fingers[k].used = true, fingers[k].up = fingers[k].read = false;
+  if (type == SDL_EVENT_FINGER_UP || type == SDL_EVENT_FINGER_CANCELED) {
+    if (fingers[k].read) fingers[k].used = false;
+    else fingers[k].up = true;
+    return;
+  }
+  fingers[k].x = t->x, fingers[k].y = t->y;
+}
+
+int dl_win32_fingers(POINT *at, int max) {
+  int cw = 0, ch = 0, n = 0;
+  if (the) SDL_GetWindowSizeInPixels(the->win, &cw, &ch);
+  for (int k = 0; k < 10; k++) {
+    if (!fingers[k].used) continue;
+    if (n < max) at[n].x = (LONG)(fingers[k].x * cw), at[n].y = (LONG)(fingers[k].y * ch), n++;
+    fingers[k].read = true;
+    if (fingers[k].up) fingers[k].used = false;
+  }
+  return n;
+}
+
 int dl_win32_pick_state(long long *bytes) {
   if (bytes) *bytes = pick_bytes;
   int s = pick_state;
@@ -1343,6 +1374,11 @@ static void event_post(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: post(WM_SIZE, 0, 0); break;
     case SDL_EVENT_WINDOW_EXPOSED: post(WM_PAINT, 0, 0); break;
+#ifdef __ANDROID__
+    case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+      finger_event(&e->tfinger, e->type); // (the pad on the touch screen; SDL makes the mouse's messages of them too)
+      break;
+#endif
     case SDL_EVENT_WINDOW_FOCUS_GAINED: if (the) the->focused = true; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: if (the) the->focused = false; break;
     case SDL_EVENT_GAMEPAD_ADDED: dl_pads_added(e->gdevice.which); post(WM_DEVICECHANGE, 7, 0); break;

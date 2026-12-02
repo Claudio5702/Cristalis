@@ -320,7 +320,7 @@ static const char gl_sky[] =
 
 // ---- state
 // GT_MENU2: the setup screen's other layer, the two taking turns for the soft change of page (2.84)
-enum { GT_PICTURE, GT_MENU, GT_FPS, GT_NOTE, GT_TOAST, GT_OVERLAY, GT_GAME = GT_OVERLAY + DL_MAX_OVERLAYS, GT_MENU2 = GT_GAME + 7, GT_COUNT };
+enum { GT_PICTURE, GT_MENU, GT_FPS, GT_NOTE, GT_TOAST, GT_OVERLAY, GT_GAME = GT_OVERLAY + DL_MAX_OVERLAYS, GT_MENU2 = GT_GAME + 7, GT_PAD, GT_PAD2, GT_COUNT }; // (GT_PAD: the pad on the touch screen, 3.10)
 typedef struct { GLuint id; int w, h, format; } GlTex;
 static struct {
   bool tried, ok;
@@ -612,12 +612,11 @@ static void note_draw(HDC dc, int h) { dl_draw_note(dc, 0, 0, h); }
 static void toast_draw(HDC dc, int h) { dl_draw_toast(dc, 0, 0, h); }
 
 static bool fps_layer(HDC wdc, int h, int *lw, int *lh) {
-  static int made_fps = -1, made_h;
-  int fh = h / 24 < 10 ? 10 : h / 24;
-  *lw = fh * 6;
-  *lh = fh * 2;
-  if (made_fps == dl_fps_shown && made_h == h && gl.t[GT_FPS].id) return true;
-  made_fps = dl_fps_shown;
+  static int made_fps = -1, made_h, made_kind;
+  dl_fps_box(wdc, h, lw, lh); // (3.10: the detailed counter's lines too)
+  if (made_fps == dl_fps_serial && made_kind == dl_cfg.show_fps && made_h == h && gl.t[GT_FPS].id) return true;
+  made_fps = dl_fps_serial;
+  made_kind = dl_cfg.show_fps;
   made_h = h;
   return small_layer(wdc, GT_FPS, *lw, *lh, h, fps_draw);
 }
@@ -695,10 +694,16 @@ bool dl_gpu_show(bool rebuild, bool vsync) {
     if (good && note) good = note_layer(wdc, h, &nw, &nh);
     if (good && toast) good = toast_layer(wdc, h, &tw, &th);
   }
-  DlOverlay ov[DL_MAX_OVERLAYS];
+  DlOverlay ov[DL_MAX_OVERLAYS] = {{0}};
   int ov_n = dl_mode == M_GAME && dl_game->overlays ? dl_game->overlays(x, y, w, h, ov, DL_MAX_OVERLAYS) : 0;
-  for (int k = 0; good && k < ov_n && k < DL_MAX_OVERLAYS; k++)
-    if (ov[k].pixels && ov[k].w > 0 && ov[k].h > 0) good = upload(GT_OVERLAY + k, ov[k].pixels, ov[k].w, ov[k].h);
+  static DlOverlay ov_up[DL_MAX_OVERLAYS]; // what each overlay's texture holds (DlOverlay.serial, as in dl_gpu.c)
+  for (int k = 0; good && k < ov_n && k < DL_MAX_OVERLAYS; k++) {
+    if (!ov[k].pixels || ov[k].w <= 0 || ov[k].h <= 0) continue;
+    const DlOverlay *u = &ov_up[k];
+    if (ov[k].serial && u->serial == ov[k].serial && u->pixels == ov[k].pixels && u->w == ov[k].w && u->h == ov[k].h && gl.t[GT_OVERLAY + k].id) continue;
+    good = upload(GT_OVERLAY + k, ov[k].pixels, ov[k].w, ov[k].h);
+    ov_up[k] = good ? ov[k] : (DlOverlay){0};
+  }
   if (wdc) ReleaseDC(dl_hwnd, wdc);
   int steps = dl_shot_path[0] ? 1 : dl_gpu_steps();
   SDL_GL_SetSwapInterval(vsync || steps > 1 ? 1 : 0);
@@ -721,6 +726,17 @@ bool dl_gpu_show(bool rebuild, bool vsync) {
         quad(x + fh, y + h - fh * 5 / 2, nw, nh, gl.ui, GT_NOTE, true);
       }
       if (toast) quad(x + w - tw - h / 30, y + h / 30, tw, th, gl.ui, GT_TOAST, true);
+#ifdef __ANDROID__
+      if (dl_mode == M_GAME && dl_touch_pad_shown()) // the pad on the touch screen (3.10), sent again only when a button changed
+        for (int side = 0; side < 2; side++) {
+          int px, py, ps;
+          bool changed;
+          dl_touch_pad_place(cw, ch, side, &px, &py, &ps);
+          const u32 *pp = dl_touch_pad_picture(side, ps, &changed);
+          if (pp && (changed || !gl.t[GT_PAD + side].id || gl.t[GT_PAD + side].w != ps) && !upload(GT_PAD + side, pp, ps, ps)) continue;
+          if (pp) quad(px, py, ps, ps, gl.ui, GT_PAD + side, true);
+        }
+#endif
     } else {
       // the sky, moving, then the setup screen, then the live preview with the game's filters
       static Uint64 t0;

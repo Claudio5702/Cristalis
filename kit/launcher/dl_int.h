@@ -45,8 +45,22 @@
 #ifndef UPDATE_ASSET_LINUX
 #define UPDATE_ASSET_LINUX PROJECT_NAME "-linux-x86_64.tar.gz"
 #endif
-#ifdef _WIN32
+// (3.21) a program built for ARM64 takes its own release file: tools\make_installer.ps1 -Arch arm64
+// and tools/linux_package.sh name them so
+#ifndef UPDATE_ASSET_WINDOWS_ARM64
+#define UPDATE_ASSET_WINDOWS_ARM64 PROJECT_NAME "-Setup-arm64.exe"
+#endif
+#ifndef UPDATE_ASSET_LINUX_ARM64
+#define UPDATE_ASSET_LINUX_ARM64 PROJECT_NAME "-linux-aarch64.tar.gz"
+#endif
+#if defined(_WIN32) && defined(__aarch64__)
+#define UPDATE_ASSET UPDATE_ASSET_WINDOWS_ARM64
+#elif defined(_WIN32)
 #define UPDATE_ASSET UPDATE_ASSET_WINDOWS
+#elif defined(__ANDROID__)
+#define UPDATE_ASSET UPDATE_ASSET_LINUX // (as before 3.21: never a Linux archive for Android's own build)
+#elif defined(__aarch64__)
+#define UPDATE_ASSET UPDATE_ASSET_LINUX_ARM64
 #else
 #define UPDATE_ASSET UPDATE_ASSET_LINUX
 #endif
@@ -63,6 +77,13 @@
 #endif
 #ifndef SETUP_PERSONAL_FILES
 #define SETUP_PERSONAL_FILES FILE_STEM ".ini"
+#endif
+
+// The folders next to the program that "Move my saves" takes to another computer or device (3.10): the
+// player's progress only (not the game's own files, packs or screenshots). A game that keeps its saves
+// elsewhere next to the program names those folders too (project.h).
+#ifndef DL_SAVES_TRANSFER
+#define DL_SAVES_TRANSFER "saves"
 #endif
 
 // The separator of a path's parts: Windows' own, or "/" elsewhere (the paths given to the game are the
@@ -139,6 +160,8 @@ extern int dl_fps_shown;
 void dl_fit(int cw, int ch, bool integer, int *w, int *h);
 void dl_blit(HDC dc, int x, int y, int w, int h);
 void dl_draw_fps(HDC dc, int x, int y, int h); // the frame rate over a picture at x,y, h high
+void dl_fps_box(HDC dc, int h, int *w, int *bh); // its box (the detailed counter's lines too, 3.10)
+extern int dl_fps_serial; // one more each second the counter's numbers are taken
 #define DL_MAX_OVERLAYS 4
 void dl_draw_overlays(HDC dc, int x, int y, int w, int h); // the game's, over its picture at x,y w x h
 void dl_beep(int kind); // 0 move, 1 choose
@@ -200,10 +223,22 @@ typedef struct { u32 raw; s16 lx, ly, rx, ry; int id; } DlPadRead;
 int dl_sony_poll(DlPadRead *out, int max);
 void dl_sony_rumble(int left, int right);
 void dl_sony_rescan(void);
-void dl_game_input(DlInput in[2]); // the players' buttons and sticks now (in[1]: DlGame.players 2)
+void dl_game_input(DlInput in[2]);
+int dl_enh_line(char *out, int max);  // (3.31) the enhancements' values for a recording: "name=value ...", their count
+void dl_enh_apply(const char *line);   // (3.31) a recording's values given back to a replay
+bool dl_enh_gameplay_changed(void); // (3.30) a DL_ENH_GAMEPLAY enhancement away from the original: no achievement
+void dl_digit_fire(int digit);       // (3.20) a replay gives the game a digit key (dl_digits)
+void dl_rec_digit(int digit);        // (3.20) --record: a digit key given before the next frame
+void dl_rec_break(const char *why);  // (3.20) --record ends: a state loaded, Restart // the players' buttons and sticks now (in[1]: DlGame.players 2)
 void dl_input_release(void);       // the game gets no button until every one has been released
+// Autofire (3.10): the buttons repeated while held (af_on[k] for the DL_* bit k), and how fast (0-2)
+extern int dl_af_on[DL_BTNS], dl_af_rate;
+const wchar_t *dl_af_show(int rate); // "15 per second" for the game's pace
 bool dl_turbo_held(void);
 void dl_pad_poll(void);            // once per turn of the main loop
+bool dl_in_front(void);            // the window is in front (or the tests say so: DL_TEST_INPUT, DL_TEST_FRONT)
+bool dl_key_held(int vk);          // a key held (GetAsyncKeyState, or the tests' virtual keys)
+bool dl_test_front(void);          // the tests make the window count as in front (the real pointer is elsewhere)
 bool dl_game_key(int vk);          // a key pressed while the game is played; true: one of the program's
 void dl_wait_for(int *value, bool pad);
 bool dl_wait_pad(void);
@@ -251,6 +286,14 @@ HBITMAP dl_picture_load(const char *path, int *w, int *h);
 // the program's own list pages (DlList: dl.h)
 extern const DlList dl_backups_list; // dl_saves.c: the copies kept before the saves were written over
 extern const DlList dl_saves_list, dl_shots_list;
+// The saves taken to another computer or device (dl_saves.c, 3.10): one .zip file exported, the archives
+// of the "exports" folder to import, Android's picker for one, that folder opened; and for the command line
+extern const DlList dl_exports_list;
+void dl_saves_export(void);
+void dl_saves_import_pick(void);
+void dl_saves_exports_open(void);
+int dl_saves_export_to(const char *path);
+int dl_saves_import_from(const char *path);
 void dl_draw_picture(HDC dc, HBITMAP bmp, int pw, int ph, double x0, double y0, double x1, double y1); // whole, centred
 void dl_draw_pixels(HDC dc, const u32 *px, int pw, int ph, double aspect, double x0, double y0, double x1, double y1);
 
@@ -263,7 +306,7 @@ extern int dl_cur;   // page shown
 extern int dl_sel;   // row of the page (M_PAGE)
 extern bool dl_dirty;
 
-#define DL_MAX_PAGES 32
+#define DL_MAX_PAGES 48
 #define DL_MAX_ROWS 40
 typedef struct {
   const wchar_t *const *tab;
@@ -315,6 +358,10 @@ bool dl_news_open(void);       // the game's news, the first time its version st
 void dl_welcome_open(void);    // the first start's pages (language, controls, display)
 extern int dl_news_seen;       // the version whose news were shown (a hash of DlGame.version)
 void dl_report_copy(void);      // dl_app.c: the crash report into the clipboard
+void dl_log(const char *line);  // dl_app.c: a line for the game's log (DlGame.log, else the error output)
+int dl_play_total(void);        // dl_app.c: seconds played (DarkLauncher's count, or DlGame.play_seconds)
+void dl_play_time_set(int secs); // dl_app.c: DarkLauncher's count, from saves brought from elsewhere
+#define DL_PICK_SAVE 3          // dl_pick_files (Android): the file dest copied where the player chooses
 const char *dl_report_file(void); // where it was written ("" none)
 extern u32 *dl_menu_bits;                         // the setup screen as last drawn (window size)
 extern int dl_prev_x, dl_prev_y, dl_prev_w, dl_prev_h; // the live picture in it (dl_prev_w 0: none)
@@ -336,6 +383,15 @@ bool dl_saves_typing(void); // dl_saves.c: a slot's name being typed on a keyboa
 #ifdef __ANDROID__
 void dl_win32_text_input(bool on); // linux/dl_win32.c: Android's keyboard shown or put away
 bool dl_win32_has_pad(void);       // linux/dl_win32.c: a controller there (the AYN Thor's own)
+int dl_win32_fingers(POINT *at, int max); // linux/dl_win32.c: the fingers on the screen, in the window's pixels (3.10)
+// The pad on the touch screen (dl_input.c, 3.10): 0 shown by itself, 1 always, 2 never; shown now; the
+// buttons the fingers hold (once a picture); each side's square and picture; drawn through GDI
+extern int dl_touch_pad;
+bool dl_touch_pad_shown(void);
+u32 dl_touch_pad_buttons(void);
+void dl_touch_pad_place(int cw, int ch, int side, int *x, int *y, int *size);
+const u32 *dl_touch_pad_picture(int side, int size, bool *changed);
+void dl_touch_pad_draw(HDC dc, int cw, int ch);
 // linux/dl_win32.c: Android's picker for the player's files (dl_pick_files), copied into dest by the
 // activity on a thread; dl_win32_pick_state: 2 while it goes on (*bytes copied so far), then DL_PICKED,
 // DL_PICK_CANCELLED or DL_PICK_FAILED once (and 3 while idle)
@@ -411,6 +467,15 @@ enum {
   T_M_GAME_STARTING, // another game being started (Other games)
   T_PICK_COPYING, T_PICK_FAIL, // the player's files copied (dl_pick_files, Android)
   T_ROM_TAB, T_ROM_CHOOSE, T_H_ROM_CHOOSE, T_ROM_GO, T_H_ROM_GO, T_ROM_NONE, T_ROM_OK, T_ROM_BAD, T_ROM_CANCEL, // the game file (Android)
+  T_PAD_LOST, // a controller gone in play (3.03)
+  T_AUTOFIRE, T_H_AUTOFIRE, T_H_AF_BTN, T_AF_RATE, T_H_AF_RATE, T_AF_PER_SEC, // autofire (3.10)
+  T_PLAY_TIME, // time played (3.10)
+  T_FPS_ON, T_FPS_DETAIL, T_H_FPS2, T_PERF_WORST, T_PERF_SOUND, // the detailed counter (3.10)
+  T_TR, T_H_TR, T_TR_EXPORT, T_H_TR_EXPORT, T_TR_IMPORT, T_H_TR_IMPORT, T_TR_FOLDER, T_H_TR_FOLDER, T_TR_DONE, T_TR_SAVED, T_TR_FAIL,
+  T_TR_BAD, T_TR_IMPORT_FAIL, T_TR_H_FILE, T_TR_H_CONFIRM, T_TR_EMPTY, // the saves taken elsewhere (3.10)
+  T_ENH, T_H_ENH, T_ENH_REMASTER, T_ENH_ORIGINAL, T_H_ENH_PRESET, T_ENH_NOTE, T_ENH_NOTE_FIX, T_ENH_NOTE_PLAY, T_ENH_NOTE_CHAL, T_ENH_NOTE_RESET, // enhancements (3.30, 3.31)
+  T_CHEATS, T_H_CHEATS, T_CHEATS_ON, T_GUIDE, T_H_GUIDE, T_GD_H_PICTURE, T_GD_H_OPEN, T_GD_FAIL, T_GD_VIEW, // cheats and guides (3.10)
+  T_TPAD, T_H_TPAD, T_TPAD_AUTO, T_TPAD_ALWAYS, T_TPAD_NEVER, // the pad on the touch screen (3.10, Android)
   T_COUNT
 };
 extern const wchar_t *const dl_texts[T_COUNT][DL_LANGS];

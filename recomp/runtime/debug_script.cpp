@@ -228,6 +228,13 @@ DebugInput DebugScriptStep()
             words >> seconds;
             done = GetTickCount64() - g_started >= ULONGLONG(seconds * 1000);
         }
+        else if (verb == "pictures")
+        {
+            // pictures <n>: n pictures of the game go by (a shot at each, for instance)
+            int count = 1;
+            words >> count;
+            done = g_picture >= count;
+        }
         else if (verb == "tap")
         {
             std::string hex;
