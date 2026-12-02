@@ -1,5 +1,5 @@
 // Small self-contained installer, after the one of Kahna (Bahamut Lagoon Recomp). The files to
-// install are appended to this executable by tools\make_installer.ps1:
+// install are a resource of this executable (RCDATA 100), put there by tools\make_installer.ps1:
 //   [file data ...][table: count x {char name[260]; u64 size; u64 offset}][u64 table offset][u32 count]["CDSETUP1"]
 //   A file whose stored length (up to the next offset) is smaller than its size is compressed with the
 //   Windows Compression API (LZMS, cabinet.dll); otherwise it is stored as it is.
@@ -14,10 +14,13 @@
 //                                 process to end before writing, then starts the game again; the Windows
 //                                 entry of that folder, if there is one, gets the new version
 //
-// The installer also drops a copy of itself without payload as Uninstall.exe. Started without
-// payload it removes what was installed ("/S" silent; "/ALL" also removes saves, settings and game data).
+// The installer also writes Uninstall.exe (RCDATA 101): this same program built without payload, with
+// the grey icon. Started without payload it removes what was installed ("/S" silent; "/ALL" also
+// removes saves, settings and game data).
 #define COBJMACROS
+#define _WIN32_WINNT 0x0A00 // Windows 10 (the Compression API needs 8 or later)
 #include <windows.h>
+#include <compressapi.h>
 #include <shlobj.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -31,23 +34,28 @@
 
 typedef struct { char name[260]; uint64_t size, offset; } Entry;
 
-// Decompression by Windows itself (Compression API, Windows 8 and later), loaded by name so that
-// the program still starts where cabinet.dll does not offer it.
-static bool unpack(const char *in, size_t in_size, char *out, size_t out_size) {
-  typedef BOOL(WINAPI * CreateFn)(DWORD, void *, HANDLE *);
-  typedef BOOL(WINAPI * RunFn)(HANDLE, const void *, SIZE_T, void *, SIZE_T, SIZE_T *);
-  typedef BOOL(WINAPI * CloseFn)(HANDLE);
-  HMODULE cab = LoadLibraryA("cabinet.dll");
-  if (!cab) return false;
-  CreateFn create = (CreateFn)(void *)GetProcAddress(cab, "CreateDecompressor");
-  RunFn run = (RunFn)(void *)GetProcAddress(cab, "Decompress");
-  CloseFn close_it = (CloseFn)(void *)GetProcAddress(cab, "CloseDecompressor");
-  HANDLE h = NULL;
+// Decompression by Windows itself (Compression API, Windows 8 and later), linked as any import (cabinet):
+// loading it by name, as before 1.11.4, is what malware does to hide what it calls, and antivirus
+// engines that score by such signs flagged the installer.
+static bool unpack(const unsigned char *in, size_t in_size, char *out, size_t out_size) {
+  DECOMPRESSOR_HANDLE h = NULL;
   SIZE_T got = 0;
-  if (!create || !run || !close_it || !create(5 /* LZMS */, NULL, &h)) return false;
-  bool ok = run(h, in, in_size, out, out_size, &got) && got == out_size;
-  close_it(h);
+  if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, NULL, &h)) return false;
+  bool ok = Decompress(h, (void *)in, in_size, out, out_size, &got) && got == out_size; // (it only reads 'in')
+  CloseDecompressor(h);
   return ok;
+}
+
+// The files to install, and Uninstall.exe, are resources of the installer (Cristalis-Setup.rc, made by
+// make_installer.ps1): 100 the payload ([file data ...][table][u64 table offset][u32 count]["CDSETUP1"],
+// offsets from its start), 101 the uninstaller, built from this file on its own. Until 1.11.3 they
+// followed the program (an "overlay") and Uninstall.exe was this program cut short with its icon
+// changed: both read as a dropper to engines that score by such signs.
+static const unsigned char *resource(int id, size_t *size) {
+  HRSRC found = FindResourceA(NULL, MAKEINTRESOURCEA(id), (LPCSTR)RT_RCDATA);
+  HGLOBAL loaded = found ? LoadResource(NULL, found) : NULL;
+  *size = found ? SizeofResource(NULL, found) : 0;
+  return loaded ? (const unsigned char *)LockResource(loaded) : NULL;
 }
 
 static bool silent, no_system; // no_system: leave shortcuts and the Windows entry alone
@@ -389,27 +397,6 @@ static bool install_game_data(const char *dest, const char *copy) {
   return code == 0 && game_ready(dest);
 }
 
-// Uninstall.exe takes the grey icon (setup.rc): its first icon group, the one Explorer shows, gets the
-// data of the second, which points at the grey pictures that this program carries too.
-static BOOL CALLBACK first_language(HMODULE module, LPCSTR type, LPCSTR name, WORD language, LONG_PTR out) {
-  (void)module, (void)type, (void)name;
-  *(WORD *)out = language;
-  return FALSE;
-}
-
-static void give_uninstall_icon(const char *path) {
-  HRSRC grey = FindResourceA(NULL, MAKEINTRESOURCEA(2), (LPCSTR)RT_GROUP_ICON);
-  HGLOBAL loaded = grey ? LoadResource(NULL, grey) : NULL;
-  void *data = loaded ? LockResource(loaded) : NULL;
-  if (!data) return;
-  WORD language = 0;
-  EnumResourceLanguagesA(NULL, (LPCSTR)RT_GROUP_ICON, MAKEINTRESOURCEA(1), first_language, (LONG_PTR)&language);
-  HANDLE update = BeginUpdateResourceA(path, FALSE);
-  if (!update) return;
-  bool ok = UpdateResourceA(update, (LPCSTR)RT_GROUP_ICON, MAKEINTRESOURCEA(1), language, data, SizeofResource(NULL, grey));
-  EndUpdateResourceA(update, !ok);
-}
-
 #define UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CrystalDefendersRecomp"
 
 // Everything inside a folder, sub-folders included; the folders themselves are removed too (but not 'dir').
@@ -567,22 +554,22 @@ int main(int argc, char **argv) {
   if (slash) slash[1] = 0;
 
   // ---- payload table
-  FILE *f = fopen(self, "rb");
-  if (!f) fail_id(T_BAD_SETUP, NULL);
+  size_t pay_size = 0;
+  const unsigned char *pay = resource(100, &pay_size);
   uint64_t table_off = 0;
   uint32_t count = 0;
-  char magic[8];
-  _fseeki64(f, -20, SEEK_END);
-  bool has_payload = fread(&table_off, 8, 1, f) == 1 && fread(&count, 4, 1, f) == 1 && fread(magic, 1, 8, f) == 8 &&
-                     !memcmp(magic, "CDSETUP1", 8) && count > 0 && count <= 64;
-  if (!has_payload) { // this is the copy left in the installation folder
-    fclose(f);
+  bool has_payload = pay && pay_size >= 20 && !memcmp(pay + pay_size - 8, "CDSETUP1", 8);
+  if (has_payload) {
+    memcpy(&table_off, pay + pay_size - 20, 8);
+    memcpy(&count, pay + pay_size - 12, 4);
+    has_payload = count > 0 && count <= 64 && table_off + (uint64_t)count * sizeof(Entry) <= pay_size - 20;
+  }
+  if (!has_payload) { // this is Uninstall.exe, left in the installation folder
     CoInitialize(NULL);
     return uninstall(self, self_dir, all);
   }
   Entry ent[64];
-  _fseeki64(f, (int64_t)table_off, SEEK_SET);
-  if (fread(ent, sizeof(Entry), count, f) != count) fail_id(T_BAD_SETUP, NULL);
+  memcpy(ent, pay + table_off, count * sizeof(Entry));
 
   // ---- destination
   if (!dest[0]) {
@@ -641,50 +628,33 @@ int main(int argc, char **argv) {
   // ---- files
   snprintf(path, sizeof path, "%s\\x", dest);
   make_dirs(path);
-  static char buf[1 << 16];
   for (uint32_t k = 0; k < count; k++) {
     snprintf(path, sizeof path, "%s\\%s", dest, ent[k].name);
     make_dirs(path);
     FILE *o = fopen(path, "wb");
     if (!o) fail_id(T_CANT_WRITE, path);
-    _fseeki64(f, (int64_t)ent[k].offset, SEEK_SET);
     uint64_t stored = (k + 1 < count ? ent[k + 1].offset : table_off) - ent[k].offset;
-    if (stored < ent[k].size) { // compressed
-      char *in = malloc((size_t)stored), *out = malloc((size_t)ent[k].size);
-      bool ok = in && out && fread(in, 1, (size_t)stored, f) == stored && unpack(in, (size_t)stored, out, (size_t)ent[k].size) &&
-                fwrite(out, 1, (size_t)ent[k].size, o) == ent[k].size;
-      free(in);
+    bool ok = ent[k].offset + stored <= table_off;
+    if (ok && stored < ent[k].size) { // compressed
+      char *out = malloc((size_t)ent[k].size);
+      ok = out && unpack(pay + ent[k].offset, (size_t)stored, out, (size_t)ent[k].size) && fwrite(out, 1, (size_t)ent[k].size, o) == ent[k].size;
       free(out);
-      if (!ok) { fclose(o); fail_id(T_COPY_ERR, NULL); }
-    } else {
-      uint64_t left = ent[k].size;
-      while (left) {
-        size_t n = left > sizeof buf ? sizeof buf : (size_t)left;
-        if (fread(buf, 1, n, f) != n || fwrite(buf, 1, n, o) != n) { fclose(o); fail_id(T_COPY_ERR, NULL); }
-        left -= n;
-      }
-    }
+    } else if (ok)
+      ok = fwrite(pay + ent[k].offset, 1, (size_t)ent[k].size, o) == ent[k].size;
     fclose(o);
+    if (!ok) fail_id(T_COPY_ERR, NULL);
   }
-  // uninstaller: this program without its payload
+  // the uninstaller, built apart (setup.c alone, with the grey icon)
   {
-    uint64_t stub = ent[0].offset;
-    for (uint32_t k = 1; k < count; k++) if (ent[k].offset < stub) stub = ent[k].offset;
+    size_t un_size = 0;
+    const unsigned char *un = resource(101, &un_size);
     snprintf(path, sizeof path, "%s\\Uninstall.exe", dest);
-    FILE *o = fopen(path, "wb");
+    FILE *o = un ? fopen(path, "wb") : NULL;
     if (o) {
-      _fseeki64(f, 0, SEEK_SET);
-      uint64_t left = stub;
-      while (left) {
-        size_t n = left > sizeof buf ? sizeof buf : (size_t)left;
-        if (fread(buf, 1, n, f) != n || fwrite(buf, 1, n, o) != n) break;
-        left -= n;
-      }
+      fwrite(un, 1, un_size, o);
       fclose(o);
-      give_uninstall_icon(path);
     }
   }
-  fclose(f);
 
   // ---- shortcuts
   char exe[MAX_PATH];

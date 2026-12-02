@@ -127,7 +127,7 @@ holds the game's code translated to C++, but none of its assets: it is published
 page, as Unleashed Recompiled does, and the player installs the game's data from their own copy.
 
 The installer (`recomp/tools/setup`) has one window, shortcuts, an entry in Windows' list of
-applications and an uninstaller (`Uninstall.exe`, given the grey icon, `setup.rc`). It installs the game's data from the console's folder placed next
+applications and an uninstaller (`Uninstall.exe`, built apart with the grey icon; both carry their files and version information as resources, made by `make_installer.ps1`). It installs the game's data from the console's folder placed next
 to it, or asks for it at the end, through the program's `--install-from`. Silent use, for tests:
 
 ```powershell

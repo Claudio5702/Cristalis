@@ -437,24 +437,31 @@ void Status(char* out, int n)
 // What is new in this version (GAME_VERSION, project.h), one line per news: its title, then | and what
 // it is. Shown once, the first time the version starts.
 const DlText t_news = {
+    L"インストーラー|一部のウイルス対策ソフトが誤って危険と判定しないよう、インストーラーを作り直しました。\n"
     L"なめらかな動き|ゲームはマップ上のものを 1 秒に 15 回しか動かしませんが、その間も描くので、敵や攻撃が 60 回なめらかに動きます。設定の「画面」でオフにできます。\n"
     L"始まりの音|起動して最初の数秒、音が途切れることがありました。直りました。\n"
     L"新しい絵|ランチャーの背景、起動画面、アイコンを描き直しました。",
+    L"L'installateur|Refait pour que des antivirus ne le prennent plus à tort pour un virus.\n"
     L"Mouvement fluide|Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde : les positions intermédiaires sont maintenant dessinées, ennemis et attaques bougent 60 fois par seconde. Se désactive dans Paramètres, Image.\n"
     L"Le son au démarrage|Le son pouvait craquer pendant les premières secondes. C'est corrigé.\n"
     L"De nouvelles images|Un nouveau fond pour le lanceur, une nouvelle image de démarrage et une nouvelle icône.",
+    L"The installer|Rebuilt so that antivirus programs no longer mistake it for malware.\n"
     L"Smooth motion|The game moves what is on the map only 15 times a second: the positions in between are now drawn, so enemies and attacks move 60 times a second. It can be turned off in Settings, Picture.\n"
     L"Sound at the start|The sound could crackle in the first seconds. Fixed.\n"
     L"New pictures|A new backdrop for the launcher, a new starting picture and a new icon.",
+    L"El instalador|Rehecho para que los antivirus ya no lo confundan con un virus.\n"
     L"Movimiento fluido|El juego solo mueve lo que hay en el mapa 15 veces por segundo: ahora se dibujan las posiciones intermedias y enemigos y ataques se mueven 60 veces por segundo. Se desactiva en Ajustes, Imagen.\n"
     L"El sonido al empezar|El sonido podía crepitar en los primeros segundos. Corregido.\n"
     L"Imágenes nuevas|Un fondo nuevo para el lanzador, una nueva imagen de inicio y un nuevo icono.",
+    L"O instalador|Refeito para que os antivírus não o confundam mais com um vírus.\n"
     L"Movimento suave|O jogo só move o que está no mapa 15 vezes por segundo: agora as posições intermediárias são desenhadas e inimigos e ataques se movem 60 vezes por segundo. Pode ser desligado em Configurações, Imagem.\n"
     L"O som no início|O som podia chiar nos primeiros segundos. Corrigido.\n"
     L"Imagens novas|Um novo fundo para o lançador, uma nova imagem de início e um novo ícone.",
+    L"Der Installer|Neu gebaut, damit Virenscanner ihn nicht mehr fälschlich für Schadsoftware halten.\n"
     L"Flüssige Bewegung|Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde: die Zwischenpositionen werden jetzt gezeichnet, Gegner und Angriffe bewegen sich 60-mal pro Sekunde. Abschaltbar unter Einstellungen, Bild.\n"
     L"Ton beim Start|Der Ton konnte in den ersten Sekunden knistern. Behoben.\n"
     L"Neue Bilder|Ein neuer Hintergrund für den Launcher, ein neues Startbild und ein neues Symbol.",
+    L"Il programma di installazione|Rifatto perché gli antivirus non lo scambino più per un virus.\n"
     L"Movimento fluido|Il gioco muove ciò che è sulla mappa solo 15 volte al secondo: ora le posizioni intermedie vengono disegnate e nemici e attacchi si muovono 60 volte al secondo. Si disattiva in Impostazioni, Immagine.\n"
     L"Il suono all'avvio|Il suono poteva gracchiare nei primi secondi. Risolto.\n"
     L"Nuove immagini|Un nuovo sfondo per il launcher, una nuova immagine di avvio e una nuova icona.",

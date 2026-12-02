@@ -7,6 +7,26 @@ changes (2.0) for a change of the whole. Each
 version has its Git tag (`v1.0`, `v1.01`...). What is new in a version is also shown once in the game,
 on DarkLauncher's "What's new" page.
 
+## 1.11.4
+
+The game is 1.11.3's; only the installer changes. RecompStore holds a release that 3 or more of
+VirusTotal's engines flag, and `Cristalis-Setup.exe` had 4 of 73 in 1.11.3 (4 of 75 in 1.11.2 too):
+Bkav, DeepInstinct, Symantec and Trapmine, all scores of machine learning or generic signs, no named
+malware. The players of RecompLauncher stayed on an older version.
+
+- **Its files are stored, not compressed** (128 MB instead of 50): a big block of compressed data in an
+  unsigned program is what those engines took for hidden malware.
+- **No more dropper's ways**: the files and `Uninstall.exe` are resources of the installer (RCDATA),
+  not data after its end; `Uninstall.exe` is built apart with the grey icon, no longer the installer
+  cut short with its icon changed; the decompression (`-Compress`) is a plain import of cabinet.dll,
+  not looked up by name; no symbols left after the sections (`-s`).
+- **It says what it is**: version information (Darkwoods, Cristalis, the version, the MIT licence) and
+  a manifest (no administrator rights), for the installer and the uninstaller.
+- Measured on VirusTotal before the release: 1.11.3's installer 4/73; the new layout compressed 5/68,
+  stripped 3/67, stored **1/67** (Bkav alone). Installing (silent, `/D=`, `/NOSHORTCUTS`) gives the same
+  files, byte for byte, and `Uninstall.exe /S` removes them; the options of DarkLauncher's update are
+  unchanged.
+
 ## 1.11.3
 
 - **Smooth motion** (Settings, Picture; on by default): the game moves its world 15 times a second, one
