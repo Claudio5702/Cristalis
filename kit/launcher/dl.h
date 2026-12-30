@@ -11,7 +11,7 @@
 
 // The version of DarkLauncher (CHANGELOG.md): 1.01, 1.02... for improvements; the first number moves
 // (2.0) when a game has to change its code for it.
-#define DL_VERSION "3.41"
+#define DL_VERSION "3.44"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -519,7 +519,7 @@ void dl_relaunch(void);
 bool dl_in_game(void);                          // the game is being played (not the setup screen, not the preview before it)
 // The mouse over the game's picture (2.74), from frame(): *x, *y in the picture's pixels (as frame()
 // writes them, 0,0 its top left corner; the window's size, the black bands, the integer scale and the
-// filters taken away, not a curved CRT's curve), *buttons held now (bit 0 left, 1 right, 2 middle) or
+// filters taken away, not a curved CRT's curve), *buttons held now (bit 0 left, 1 right, 2 middle, 3 "back", on the side: 3.44) or
 // pressed since the last call too, so that a tap let go before this picture is seen once; a touch screen
 // is the mouse, a finger its left button, held as long as it stays (2.96, Windows and Linux), *wheel the
 // notches turned since the last call (up: positive; given to a frame run ahead as 0). false,

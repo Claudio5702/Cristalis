@@ -13,12 +13,13 @@
 //   wait <seconds>                                a pause
 //   tap <hex buttons> [<pictures>]                the controller's buttons (XINPUT bits), held 6 pictures
 //   tapuntil <hex> title|stage|pack|mode <n> [<s>] tapped again and again until that state
-//   move <x> <y>, click <x> <y>, rclick, mclick   the pointer on the 1280 x 720 picture; a click holds the
+//   move <x> <y>, click <x> <y>, rclick, mclick, bclick   the pointer on the 1280 x 720 picture; a click holds the
 //                                                 button 4 pictures and lets go 4; hide takes it away
 //   wheel <notches>                               the mouse's wheel (up: positive)
 //   digit <1..9>                                  a digit key (in the row of units, that unit)
 //   touch <x> <y>                                 a finger: down at once there (no hover), then lifted
 //   pictures <n>                                  n pictures go by
+//   drawlog <n>                                   where every draw of the next n pictures lands, in the log
 //   clickuntil <x> <y> title|stage|pack|mode <n> [<s>]  left clicks there until that state
 //   gold <n> [keep]                               the stage's gold (keep: every picture, in a stage)
 //   poke <hex address> <value>                    a 32-bit word of the game's memory

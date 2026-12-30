@@ -496,6 +496,20 @@ static s16 joy_axis(DWORD v, bool up) { // WinMM's 0-65535 (32767 in the middle)
   return (s16)(a > 32767 ? 32767 : a < -32767 ? -32767 : a);
 }
 
+// The search for a joystick, in a thread of its own: Windows takes 30 to 40 ms to say that none of its 16
+// is there, and once a second in the loop that shows the pictures, that was a stall in play for every
+// player without a controller. joy_search: 0 none, 1 going on, 2 over (nothing), 3 + k joystick k found.
+static volatile LONG joy_search;
+static DWORD WINAPI joy_search_thread(void *arg) {
+  (void)arg;
+  JOYINFOEX ji = {sizeof ji, JOY_RETURNALL};
+  LONG found = 2;
+  for (UINT k = 0; k < 16 && found == 2; k++)
+    if (joyGetPosEx(k, &ji) == JOYERR_NOERROR) found = 3 + (LONG)k;
+  InterlockedExchange(&joy_search, found);
+  return 0;
+}
+
 // The first joystick Windows reports (looked for again once a second while there is none).
 static bool joy_poll(void) {
   static int id = -1;
@@ -504,12 +518,20 @@ static bool joy_poll(void) {
   joy_present = false;
   joy_raw = joy_dirs = 0;
   if (id < 0) {
-    if (GetTickCount() - last_scan < 1000) return false;
-    last_scan = GetTickCount();
-    UINT n = joyGetNumDevs();
-    for (UINT k = 0; k < n && k < 16 && id < 0; k++)
-      if (joyGetPosEx(k, &ji) == JOYERR_NOERROR) id = (int)k;
-    if (id < 0) return false;
+    LONG found = joy_search;
+    if (found == 1) return false;
+    if (found < 3) {
+      if (GetTickCount() - last_scan < 1000) return false;
+      last_scan = GetTickCount();
+      if (!joyGetNumDevs()) return false; // (Linux, Android: never one)
+      InterlockedExchange(&joy_search, 1);
+      HANDLE th = CreateThread(NULL, 0, joy_search_thread, NULL, 0, NULL);
+      if (th) CloseHandle(th);
+      else InterlockedExchange(&joy_search, 0);
+      return false;
+    }
+    InterlockedExchange(&joy_search, 0);
+    id = (int)found - 3;
     JOYCAPSW caps;
     joy_ps = joy_zr = false;
     if (joyGetDevCapsW((UINT)id, &caps, sizeof caps) == JOYERR_NOERROR) {

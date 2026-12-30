@@ -1,11 +1,11 @@
-DarkLauncher 3.41 (commit 93b4f97), copied from W:\project\DarkLauncher by tools\sync_to_project.ps1. Do not change these files here.
-file dl.h 5F880C27CDD3E36A
+DarkLauncher 3.44 (commit b022db8), copied from W:\project\DarkLauncher by tools\sync_to_project.ps1. Do not change these files here.
+file dl.h 9C661BD57464D81C
 file dl_achieve.c 75599CF9761EB47C
-file dl_app.c 5E3EAC272AAF9F72
+file dl_app.c 0BCB8A6D272249C3
 file dl_draw.c A50EFF0C5A2169B2
 file dl_games.h B0DE9F032C8CC3AF
 file dl_gpu.c 0712A2634B255AC6
-file dl_input.c 74C2C4676206090D
+file dl_input.c DCBCBD64ED251C94
 file dl_int.h F9FAC245D8DFEAEA
 file dl_menu.c 6B3C21EB910AA3C6
 file dl_packs.c D33C2C3DAD33859C
@@ -16,7 +16,7 @@ file linux/dl_gdi.c 75390E992B6B265C
 file linux/dl_gl.c 1FDD6B38C80303E4
 file linux/dl_icons.c B34CEC7BF06D8BA5
 file linux/dl_pads.c BDD6FF9A7C493B21
-file linux/dl_win32.c 6B437A788DF6D314
+file linux/dl_win32.c CE58841094D415FA
 file linux/include/d3d11.h EF0A93442CA98BBA
 file linux/include/dwmapi.h EF0A93442CA98BBA
 file linux/include/dxgi1_6.h EF0A93442CA98BBA
@@ -25,7 +25,7 @@ file linux/include/setupapi.h EF0A93442CA98BBA
 file linux/include/shellapi.h EF0A93442CA98BBA
 file linux/include/windows.h EF0A93442CA98BBA
 file linux/include/xinput.h EF0A93442CA98BBA
-file linux/win32.h C629D381F68CB039
+file linux/win32.h 769FB7DB9E4D4A48
 file direct/direct.c 1C5119C75AAE8BAF
 file direct/direct.sh AED11E5989196C12
 file LICENSE F440F3176A720F9F

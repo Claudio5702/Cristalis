@@ -7,6 +7,32 @@ changes (2.0) for a change of the whole. Each
 version has its Git tag (`v1.0`, `v1.01`...). What is new in a version is also shown once in the game,
 on DarkLauncher's "What's new" page.
 
+## 1.12
+
+- **Pictures at the screen's rate** (Windows; Claudio5702/Cristalis#3): with Smooth motion, what moves on
+  the map was drawn 60 times a second; it is now drawn at the refresh rate of the screen the window is on
+  (240.0 and 144.0 pictures a second measured). The game itself keeps its 60 pictures and 15 steps a
+  second, so its speed, its sound and its rules do not change; the pictures in between are its last one
+  drawn again with everything a little further on its way. The poses of the animations keep the game's
+  rhythm. Linux and the Steam Deck stay at 60.
+- **More things move smoothly**: also the colours that pulse or fade, the life bars that shrink, the messages
+  of the bar, and the hand and arrows of the menus; only enemies and attacks did in 1.11.3. During a
+  summon's attack, so do the ring that grows, the sparks and the shafts of light (15 times a second before).
+- **The mouse**: on the map, the wheel goes from one deployed unit to the next, in reading order (not
+  while a unit is in hand); the "back" button on the side is B, and goes back in DarkLauncher's menus.
+- **No more hitch every second without a controller** (DarkLauncher 3.43): the search for an older
+  controller held the picture 30 to 40 ms each second; it now runs beside the game.
+- **Letters no longer slide in the menus**: a description that changed (W2's summons) was drawn with the
+  letters of the one before on their way to the new ones.
+- **`dcbz` clears 128 bytes, not 32** (the 360's cache line): where the game empties a buffer, apparently of
+  sound, three quarters of the old data stayed (one place in the game). Found in the fixes of sonicnext-dev's XenonRecomp; see
+  `recomp/tools/README.md`.
+- A picture of the game changed in memory after its first use is read again (Windows). Only seen at the
+  start of the game.
+- DarkLauncher 3.44 (from 3.41).
+- The debug mode gets `drawlog` and `bclick`; `CD_STATS` logs the pictures shown, their longest gap and
+  the textures changed in place.
+
 ## 1.11.4
 
 The game is 1.11.3's; only the installer changes. RecompStore holds a release that 3 or more of

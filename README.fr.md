@@ -73,7 +73,11 @@ n'est pas le cas.
   3840×2160, puis net, lissé ou aux bords adoucis à toutes les tailles de fenêtre ; HDR (Windows).
 - **Jouable à la souris** : le curseur va tout de suite sur la case sous le pointeur et un clic
   déploie une unité ; la rangée d'unités, les menus et la pause suivent le pointeur, et le guide des
-  boutons montre les touches, la souris ou la manette utilisées.
+  boutons montre les touches, la souris ou la manette utilisées. Sur la carte, la molette passe d'une
+  unité à la suivante ; le bouton « Précédent » revient en arrière.
+- **Mouvement fluide** : le jeu déplace ce qui est sur la carte 15 fois par seconde ; les positions
+  intermédiaires sont dessinées, jusqu'à la fréquence de l'écran sous Windows (60, 144, 240 Hz…),
+  60 fois par seconde sous Linux.
 - **Remplit l'écran** : sur un écran d'autres proportions (le 16:10 du Steam Deck, le 21:9…), les fonds
   du jeu s'élargissent et le reste garde sa place au milieu, sans bandes noires (Paramètres, Image).
 - **Avance rapide continue** : l'avance rapide du jeu (RB, à maintenir) reste active d'un appui à

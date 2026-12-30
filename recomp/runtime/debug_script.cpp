@@ -1,6 +1,7 @@
 #include "debug_script.h"
 
 #include "game_state.h"
+#include "gpu.h"
 #include "guest.h"
 #include "renderer.h"
 
@@ -235,6 +236,13 @@ DebugInput DebugScriptStep()
             words >> count;
             done = g_picture >= count;
         }
+        else if (verb == "drawlog")
+        {
+            // drawlog <n>: every draw of the next n pictures, in the log
+            uint32_t count = 1;
+            words >> count;
+            GpuDrawLog(count);
+        }
         else if (verb == "tap")
         {
             std::string hex;
@@ -245,12 +253,12 @@ DebugInput DebugScriptStep()
                 input.buttons |= buttons;
             done = g_picture >= 2 * pictures; // held, then let go as long
         }
-        else if (verb == "move" || verb == "click" || verb == "rclick" || verb == "mclick")
+        else if (verb == "move" || verb == "click" || verb == "rclick" || verb == "mclick" || verb == "bclick")
         {
             words >> g_pointer.x >> g_pointer.y;
             g_pointer.pointer = true;
             input = g_pointer;
-            unsigned button = verb == "click" ? 1 : verb == "rclick" ? 2 : verb == "mclick" ? 4 : 0;
+            unsigned button = verb == "click" ? 1 : verb == "rclick" ? 2 : verb == "mclick" ? 4 : verb == "bclick" ? 8 : 0;
             // a move first (the game sees the pointer there), then the button held 4 pictures, let go 4
             if (button != 0 && g_picture >= 1 && g_picture < 5)
                 input.mouse = button;
@@ -347,7 +355,7 @@ DebugInput DebugScriptStep()
         g_picture = 0;
         if (g_next == g_commands.size())
             LogState("script done");
-        if (verb == "tap" || verb == "click" || verb == "rclick" || verb == "mclick" || verb == "move" || verb == "wheel" || verb == "digit" || verb == "touch")
+        if (verb == "tap" || verb == "click" || verb == "rclick" || verb == "mclick" || verb == "bclick" || verb == "move" || verb == "wheel" || verb == "digit" || verb == "touch")
             break; // (one input a picture)
     }
     return input;

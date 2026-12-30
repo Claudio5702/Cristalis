@@ -317,6 +317,9 @@ typedef struct { WORD dmSize; DWORD dmDisplayFrequency; } DEVMODEW;
 #define WM_MBUTTONDOWN 0x0207
 #define WM_MBUTTONUP 0x0208
 #define WM_MOUSEWHEEL 0x020A
+#define WM_XBUTTONDOWN 0x020B
+#define WM_XBUTTONUP 0x020C
+#define XBUTTON1 1
 #define WM_MOUSELEAVE 0x02A3
 #define WM_DEVICECHANGE 0x0219
 #define PM_REMOVE 1

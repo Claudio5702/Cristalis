@@ -46,6 +46,7 @@ static ID3D11SamplerState* g_samplers[2]; // point, linear
 static ID3D11ShaderResourceView* g_whiteTexture;
 static std::map<uint64_t, ID3D11BlendState*> g_blendStates;
 static float g_clearColor[4] = { 0, 0, 0, 1 };
+[[maybe_unused]] static float g_frameClear[4] = { 0, 0, 0, 1 }; // what the picture being drawn was cleared to
 
 constexpr uint32_t kMaxVertices = 65536;
 
@@ -802,6 +803,9 @@ static ID3D11ShaderResourceView* GetTexture(const HostTexture& info)
         return cached.view;
 
     static uint32_t uploads;
+    static const bool stats = getenv("CD_STATS") != nullptr;
+    if (stats && cached.view != nullptr)
+        Log("Renderer: texture %ux%u at %08X changed, frame %u", info.width, info.height, info.address, g_frameNumber);
     if (++uploads % 500 == 0)
         Log("Renderer: %u texture uploads so far (latest %ux%u at %08X, %s)", uploads, info.width, info.height, info.address,
             cached.view != nullptr ? "content changed" : "new");
@@ -973,6 +977,7 @@ static Batch g_batch;
         viewport.TopLeftY = g_extraHeight / 2 * 2 * scale;
     return viewport;
 }
+static bool g_between; // the picture is being drawn again between two of the game's (DrawBetween)
 static uint32_t g_vertexCursor; // first free vertex in g_vertexBuffer
 
 static void FlushBatch()
@@ -1050,7 +1055,10 @@ void RendererDraw(const HostDraw& draw)
         // map under the bar), the bar of gold and crystals and its messages, goes down to the frame's bottom
         bool belowBar = (1 - top) / 2 * kHostHeight >= kBottomBarTop &&
             ((left + 1) / 2 * kHostWidth >= kBottomBarLeft || (left <= -0.99f && right >= 0.99f));
-        if (stretch == 0 && g_extraHeight != 0 && belowBar && GameStateBottomBarShown())
+        static bool barShown;
+        if (!g_between) // (between two pictures, the game may be further already)
+            barShown = GameStateBottomBarShown();
+        if (stretch == 0 && g_extraHeight != 0 && belowBar && barShown)
         {
             stretch = 4;
             offsetY *= 2;
@@ -1867,6 +1875,36 @@ void RendererRequestShot(const char* name)
     g_shotName = name;
 }
 
+// On a screen faster than 60 Hz, DarkLauncher asks for more pictures than the game makes: the last one
+// drawn again, what moves further on its way (GpuDrawBetween), until it asks for the game's next one.
+static void DrawBetween()
+{
+    for (float part; (part = DlBridgeBetween()) >= 0;)
+    {
+        g_between = true;
+        g_context->ClearDepthStencilView(g_depthView, D3D11_CLEAR_DEPTH, 1.0f, 0);
+        g_context->ClearRenderTargetView(g_frameView, g_frameClear);
+        bool drawn = GpuDrawBetween(part);
+        FlushBatch();
+        g_between = false;
+        if (drawn)
+        {
+            std::lock_guard lock(g_shotMutex);
+            if (g_shotName.rfind("between", 0) == 0) // (the debug mode's "shot between...")
+            {
+                SaveFrame((g_shotName + ".bmp").c_str());
+                g_shotName.clear();
+            }
+        }
+        if (drawn && (drawn = g_shared.mutex->AcquireSync(0, 100) == S_OK))
+        {
+            g_context->CopyResource(g_shared.texture, g_frameTexture);
+            g_shared.mutex->ReleaseSync(0);
+        }
+        DlBridgeBetweenDone(drawn);
+    }
+}
+
 // The picture just drawn goes to DarkLauncher (which waits for it); the game is held there until
 // DarkLauncher asks for the next one.
 static void DarkLauncherPresent()
@@ -1885,7 +1923,7 @@ static void DarkLauncherPresent()
     // the debug mode's "shot" (RendererRequestShot)
     {
         std::lock_guard lock(g_shotMutex);
-        if (!g_shotName.empty())
+        if (!g_shotName.empty() && g_shotName.rfind("between", 0) != 0)
         {
             SaveFrame((g_shotName + ".bmp").c_str());
             g_shotName.clear();
@@ -1894,6 +1932,8 @@ static void DarkLauncherPresent()
     static ID3D11Texture2D* staging;
     static uint32_t stagingSize; // its width << 16 | height
     bool shared = SharedPresent();
+    if (shared)
+        DrawBetween();
     if (!shared && (staging == nullptr || stagingSize != (FrameWidth() << 16 | FrameHeight())))
     {
         if (staging != nullptr)
@@ -1931,7 +1971,11 @@ static void DarkLauncherPresent()
         CreateFrameTargets(wanted);
         Log("Renderer: drawing at %ux%u", FrameWidth(), FrameHeight());
     }
+    static const bool stale = getenv("CD_STALE") != nullptr;
+    if (!stale)
+        g_frameNumber++; // the textures are looked at again, once a picture (not for those between two)
     g_context->ClearRenderTargetView(g_frameView, g_clearColor);
+    memcpy(g_frameClear, g_clearColor, sizeof(g_frameClear));
 }
 #endif
 

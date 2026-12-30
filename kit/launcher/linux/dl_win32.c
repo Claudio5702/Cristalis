@@ -1360,6 +1360,7 @@ static void event_post(const SDL_Event *e) {
       if (e->button.button == SDL_BUTTON_LEFT) post(WM_LBUTTONDOWN, 1 | (e->button.which == SDL_TOUCH_MOUSEID ? DL_MK_TOUCH : 0), lp);
       else if (e->button.button == SDL_BUTTON_RIGHT) post(WM_RBUTTONDOWN, 2, lp);
       else if (e->button.button == SDL_BUTTON_MIDDLE) post(WM_MBUTTONDOWN, 16, lp);
+      else if (e->button.button == SDL_BUTTON_X1) post(WM_XBUTTONDOWN, (WPARAM)XBUTTON1 << 16, lp);
       break;
     }
     case SDL_EVENT_MOUSE_BUTTON_UP: { // (dl_mouse: the buttons held in play)
@@ -1367,6 +1368,7 @@ static void event_post(const SDL_Event *e) {
       if (e->button.button == SDL_BUTTON_LEFT) post(WM_LBUTTONUP, e->button.which == SDL_TOUCH_MOUSEID ? DL_MK_TOUCH : 0, lp);
       else if (e->button.button == SDL_BUTTON_RIGHT) post(WM_RBUTTONUP, 0, lp);
       else if (e->button.button == SDL_BUTTON_MIDDLE) post(WM_MBUTTONUP, 0, lp);
+      else if (e->button.button == SDL_BUTTON_X1) post(WM_XBUTTONUP, (WPARAM)XBUTTON1 << 16, lp);
       break;
     }
     case SDL_EVENT_WINDOW_MOUSE_LEAVE: post(WM_MOUSELEAVE, 0, 0); break;

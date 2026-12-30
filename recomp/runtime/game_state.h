@@ -26,6 +26,9 @@ void GameStateCursor(int& gridX, int& gridY);
 // (called as the game reads the controller): the point written, then the game's own look at what lies
 // there, so that its checks of where a unit may stand hold. Nothing while one of its menus is open.
 void GameStateRequestCursor(int gridX, int gridY);
+// The cursor sent to the next unit deployed (step 1) or the one before (-1), from the left to the right and
+// from the top to the bottom, all the way round; false without a unit elsewhere.
+bool GameStateNextUnit(int step);
 void GameStateApplyCursor(PPCContext& game); // game: the guest context of the thread reading the controller
 // What a stage shows: 0 the map, 1 the row of units to deploy, 2 a deployed unit's menu.
 int GameStateMode();

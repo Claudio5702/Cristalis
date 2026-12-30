@@ -28,6 +28,7 @@ extern "C"
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib> // std::_Exit
 #include <array>
 #include <atomic>
@@ -70,6 +71,10 @@ bool g_lastShared;                 // the last picture is in the shared texture,
 std::atomic<void*> g_sharedGiven{ nullptr };
 std::atomic<int> g_sharedPause{ 0 }; // pictures to give as pixels before sharing again
 uint64_t g_asked;                  // pictures DarkLauncher asked for so far
+uint64_t g_askedBefore;            // g_asked when the game gave its last picture: it waits while they are the same
+bool g_holding;                    // it waits so, its picture in the shared texture: one between may be asked for
+float g_betweenPart = -1;          // the picture between asked for: its part of the way (below 0: none)
+bool g_betweenDrawn;               // the last one asked for was drawn (something moved)
 std::atomic<uint16_t> g_buttons;
 
 std::mutex g_soundMutex;
@@ -92,6 +97,7 @@ std::atomic<bool> g_fastForward;
 // chosen, counted along the rows (the debug mode's "digit <n>" too)
 std::atomic<int> g_digit;
 int g_fillSetting = 1;       // the picture at the screen's proportions, the game's backgrounds stretched (DlBridgeFill)
+DlGame g_dlGame{};
 int g_smoothSetting = 1;     // the map's motion drawn between the game's steps (gpu.cpp, g_smoothMotion)
 int g_languageSetting = 0;     // 0: Windows, then kGameLanguages
 int g_liveNotice = 0, g_storageChoice = 0;
@@ -161,13 +167,13 @@ const DlText t_hResolution = { L"ゲームが画像を描く大きさです。�
 
 const DlText t_smooth = { L"なめらかな動き", L"Mouvement fluide", L"Smooth motion", L"Movimiento fluido", L"Movimento suave",
     L"Flüssige Bewegung", L"Movimento fluido" };
-const DlText t_hSmooth = { L"ゲームはマップ上のものを 1 秒に 15 回しか動かしません。その間を描き足して、敵や攻撃が 60 回なめらかに動きます（最大 0.05 秒遅れて表示）。",
-    L"Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde. Les positions intermédiaires sont dessinées : ennemis et attaques bougent 60 fois par seconde (affichés au plus 0,05 s en retard).",
-    L"The game moves what is on the map only 15 times a second. The positions in between are drawn: enemies and attacks move 60 times a second (shown at most 0.05 s late).",
-    L"El juego solo mueve lo que hay en el mapa 15 veces por segundo. Se dibujan las posiciones intermedias: enemigos y ataques se mueven 60 veces por segundo (mostrados como mucho 0,05 s tarde).",
-    L"O jogo só move o que está no mapa 15 vezes por segundo. As posições intermediárias são desenhadas: inimigos e ataques se movem 60 vezes por segundo (mostrados no máximo 0,05 s atrasados).",
-    L"Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde. Die Zwischenpositionen werden gezeichnet: Gegner und Angriffe bewegen sich 60-mal pro Sekunde (höchstens 0,05 s verspätet).",
-    L"Il gioco muove ciò che è sulla mappa solo 15 volte al secondo. Le posizioni intermedie vengono disegnate: nemici e attacchi si muovono 60 volte al secondo (mostrati al massimo 0,05 s in ritardo)." };
+const DlText t_hSmooth = { L"ゲームはマップ上のものを 1 秒に 15 回しか動かしません。その間を描き足して、敵や攻撃が画面のリフレッシュレート（最大）までなめらかに動きます（最大 0.05 秒遅れて表示）。",
+    L"Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde. Les positions intermédiaires sont dessinées : tout bouge jusqu'à la fréquence de l'écran : 60, 144, 240 fois par seconde… (affichés au plus 0,05 s en retard).",
+    L"The game moves what is on the map only 15 times a second. The positions in between are drawn: everything moves up to the screen's rate: 60, 144, 240 times a second... (shown at most 0.05 s late).",
+    L"El juego solo mueve lo que hay en el mapa 15 veces por segundo. Se dibujan las posiciones intermedias: todo se mueve hasta la frecuencia de la pantalla: 60, 144, 240 veces por segundo... (mostrados como mucho 0,05 s tarde).",
+    L"O jogo só move o que está no mapa 15 vezes por segundo. As posições intermediárias são desenhadas: tudo se move até a frequência da tela: 60, 144, 240 vezes por segundo... (mostrados no máximo 0,05 s atrasados).",
+    L"Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde. Die Zwischenpositionen werden gezeichnet: alles bewegt sich bis zur Bildrate des Bildschirms: 60-, 144-, 240-mal pro Sekunde ... (höchstens 0,05 s verspätet).",
+    L"Il gioco muove ciò che è sulla mappa solo 15 volte al secondo. Le posizioni intermedie vengono disegnate: tutto si muove fino alla frequenza dello schermo: 60, 144, 240 volte al secondo... (mostrati al massimo 0,05 s in ritardo)." };
 
 const DlText t_fill = { L"画面いっぱいに表示", L"Remplir l'écran", L"Fill the screen", L"Llenar la pantalla", L"Preencher a tela",
     L"Bildschirm füllen", L"Riempi lo schermo" };
@@ -437,34 +443,34 @@ void Status(char* out, int n)
 // What is new in this version (GAME_VERSION, project.h), one line per news: its title, then | and what
 // it is. Shown once, the first time the version starts.
 const DlText t_news = {
-    L"インストーラー|一部のウイルス対策ソフトが誤って危険と判定しないよう、インストーラーを作り直しました。\n"
-    L"なめらかな動き|ゲームはマップ上のものを 1 秒に 15 回しか動かしませんが、その間も描くので、敵や攻撃が 60 回なめらかに動きます。設定の「画面」でオフにできます。\n"
-    L"始まりの音|起動して最初の数秒、音が途切れることがありました。直りました。\n"
-    L"新しい絵|ランチャーの背景、起動画面、アイコンを描き直しました。",
-    L"L'installateur|Refait pour que des antivirus ne le prennent plus à tort pour un virus.\n"
-    L"Mouvement fluide|Le jeu ne déplace ce qui est sur la carte que 15 fois par seconde : les positions intermédiaires sont maintenant dessinées, ennemis et attaques bougent 60 fois par seconde. Se désactive dans Paramètres, Image.\n"
-    L"Le son au démarrage|Le son pouvait craquer pendant les premières secondes. C'est corrigé.\n"
-    L"De nouvelles images|Un nouveau fond pour le lanceur, une nouvelle image de démarrage et une nouvelle icône.",
-    L"The installer|Rebuilt so that antivirus programs no longer mistake it for malware.\n"
-    L"Smooth motion|The game moves what is on the map only 15 times a second: the positions in between are now drawn, so enemies and attacks move 60 times a second. It can be turned off in Settings, Picture.\n"
-    L"Sound at the start|The sound could crackle in the first seconds. Fixed.\n"
-    L"New pictures|A new backdrop for the launcher, a new starting picture and a new icon.",
-    L"El instalador|Rehecho para que los antivirus ya no lo confundan con un virus.\n"
-    L"Movimiento fluido|El juego solo mueve lo que hay en el mapa 15 veces por segundo: ahora se dibujan las posiciones intermedias y enemigos y ataques se mueven 60 veces por segundo. Se desactiva en Ajustes, Imagen.\n"
-    L"El sonido al empezar|El sonido podía crepitar en los primeros segundos. Corregido.\n"
-    L"Imágenes nuevas|Un fondo nuevo para el lanzador, una nueva imagen de inicio y un nuevo icono.",
-    L"O instalador|Refeito para que os antivírus não o confundam mais com um vírus.\n"
-    L"Movimento suave|O jogo só move o que está no mapa 15 vezes por segundo: agora as posições intermediárias são desenhadas e inimigos e ataques se movem 60 vezes por segundo. Pode ser desligado em Configurações, Imagem.\n"
-    L"O som no início|O som podia chiar nos primeiros segundos. Corrigido.\n"
-    L"Imagens novas|Um novo fundo para o lançador, uma nova imagem de início e um novo ícone.",
-    L"Der Installer|Neu gebaut, damit Virenscanner ihn nicht mehr fälschlich für Schadsoftware halten.\n"
-    L"Flüssige Bewegung|Das Spiel bewegt, was auf der Karte ist, nur 15-mal pro Sekunde: die Zwischenpositionen werden jetzt gezeichnet, Gegner und Angriffe bewegen sich 60-mal pro Sekunde. Abschaltbar unter Einstellungen, Bild.\n"
-    L"Ton beim Start|Der Ton konnte in den ersten Sekunden knistern. Behoben.\n"
-    L"Neue Bilder|Ein neuer Hintergrund für den Launcher, ein neues Startbild und ein neues Symbol.",
-    L"Il programma di installazione|Rifatto perché gli antivirus non lo scambino più per un virus.\n"
-    L"Movimento fluido|Il gioco muove ciò che è sulla mappa solo 15 volte al secondo: ora le posizioni intermedie vengono disegnate e nemici e attacchi si muovono 60 volte al secondo. Si disattiva in Impostazioni, Immagine.\n"
-    L"Il suono all'avvio|Il suono poteva gracchiare nei primi secondi. Risolto.\n"
-    L"Nuove immagini|Un nuovo sfondo per il launcher, una nuova immagine di avvio e una nuova icona.",
+    L"画面に合わせた動き|マップ上のものの動きが、画面のリフレッシュレート（60、144、240 Hz など）に合わせて描かれます（Windows）。Linux と Steam Deck は毎秒 60 回のままです。\n"
+    L"マウス|マップ上でホイールを回すと、配置したユニットを順に選べます。横の「戻る」ボタンで戻ります。\n"
+    L"コントローラーなしでも|コントローラーがないとき、1 秒ごとに起きていた小さな引っかかりを直しました。\n"
+    L"文字の表示|W2 の召喚画面などで、説明の文字が乱れることがありました。直りました。",
+    L"À la vitesse de votre écran|Ce qui bouge sur la carte est maintenant dessiné à la fréquence de l'écran : 60, 144, 240 Hz… (Windows ; Linux et Steam Deck restent à 60).\n"
+    L"La souris|Sur la carte, la molette passe d'une de vos unités à la suivante. Le bouton « Précédent », sur le côté, revient en arrière.\n"
+    L"Sans manette|Un petit accroc revenait chaque seconde quand aucune manette n'était branchée. C'est corrigé.\n"
+    L"Les textes|Les lettres d'une description pouvaient se mélanger, par exemple aux invocations de W2. C'est corrigé.",
+    L"At your screen's rate|What moves on the map is now drawn at the screen's refresh rate: 60, 144, 240 Hz... (Windows; Linux and the Steam Deck stay at 60).\n"
+    L"The mouse|On the map, the wheel goes from one of your units to the next. The \"back\" button on the side goes back.\n"
+    L"Without a controller|A small hitch came back every second when no controller was plugged in. Fixed.\n"
+    L"Texts|The letters of a description could get mixed up, for example in W2's summons. Fixed.",
+    L"A la frecuencia de tu pantalla|Lo que se mueve en el mapa se dibuja ahora a la frecuencia de la pantalla: 60, 144, 240 Hz... (Windows; Linux y Steam Deck siguen a 60).\n"
+    L"El ratón|En el mapa, la rueda pasa de una de tus unidades a la siguiente. El botón «Atrás» del lateral vuelve atrás.\n"
+    L"Sin mando|Había un pequeño tirón cada segundo cuando no había ningún mando conectado. Corregido.\n"
+    L"Los textos|Las letras de una descripción podían mezclarse, por ejemplo en las invocaciones de W2. Corregido.",
+    L"Na frequência da sua tela|O que se move no mapa agora é desenhado na frequência da tela: 60, 144, 240 Hz... (Windows; Linux e Steam Deck continuam em 60).\n"
+    L"O mouse|No mapa, a roda passa de uma das suas unidades para a próxima. O botão \"Voltar\" da lateral volta.\n"
+    L"Sem controle|Havia um pequeno engasgo a cada segundo quando nenhum controle estava conectado. Corrigido.\n"
+    L"Os textos|As letras de uma descrição podiam se misturar, por exemplo nas invocações de W2. Corrigido.",
+    L"Mit der Bildrate Ihres Bildschirms|Was sich auf der Karte bewegt, wird jetzt mit der Bildrate des Bildschirms gezeichnet: 60, 144, 240 Hz ... (Windows; Linux und Steam Deck bleiben bei 60).\n"
+    L"Die Maus|Auf der Karte geht das Mausrad von einer Ihrer Einheiten zur nächsten. Die seitliche Zurück-Taste geht zurück.\n"
+    L"Ohne Controller|Ohne angeschlossenen Controller gab es jede Sekunde einen kleinen Ruckler. Behoben.\n"
+    L"Texte|Die Buchstaben einer Beschreibung konnten durcheinandergeraten, zum Beispiel bei den Beschwörungen von W2. Behoben.",
+    L"Alla frequenza del tuo schermo|Ciò che si muove sulla mappa è ora disegnato alla frequenza dello schermo: 60, 144, 240 Hz... (Windows; Linux e Steam Deck restano a 60).\n"
+    L"Il mouse|Sulla mappa, la rotellina passa da una delle tue unità alla successiva. Il tasto \"Indietro\" sul lato torna indietro.\n"
+    L"Senza controller|C'era un piccolo scatto ogni secondo quando nessun controller era collegato. Risolto.\n"
+    L"I testi|Le lettere di una descrizione potevano mescolarsi, per esempio nelle evocazioni di W2. Risolto.",
 };
 
 // ---- The game ----
@@ -500,7 +506,7 @@ bool Start()
 // row of units to deploy, in a deployed unit's menu and before a stage in a menu's list, the choice goes
 // to the unit or the row under it, by the controller's arrows held until it is there; a click on a row of
 // the title's turning menu turns it there (one tap a row) and chooses it. The wheel taps the arrows of the
-// menus.
+// menus; on the map it goes from one unit deployed to the next. The mouse's "back" button is B too.
 uint16_t MouseButtons(uint16_t buttons)
 {
     constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kArrows = 0x000F, kA = 0x1000, kB = 0x2000;
@@ -590,6 +596,21 @@ uint16_t MouseButtons(uint16_t buttons)
         bool moved = x != movedX || y != movedY;
         movedX = x;
         movedY = y;
+        // on the map the wheel goes from one unit deployed to the next; the hand's slight move of the click
+        // that follows does not take the cursor back
+        static bool onUnit;
+        static double wheelX, wheelY;
+        if (stageMode == 0 && wheel != 0)
+        {
+            for (int i = std::abs(wheel); i > 0; i--)
+                if (GameStateNextUnit(wheel > 0 ? -1 : 1))
+                    onUnit = true, wheelX = x, wheelY = y;
+            moved = false;
+        }
+        if (onUnit && std::hypot(x - wheelX, y - wheelY) < 12)
+            moved = moved && stageMode != 0;
+        else
+            onUnit = false;
         int gridX, gridY, unit, row;
         GameMenu menu = stageMode != 0 && stageMode != 1 ? GameStateMenu() : GameMenu{}; // (before a stage, or a unit's menu)
         // in a stage, the game's own "Back" (its word, under "Confirm", right of the map): a click or a
@@ -639,7 +660,7 @@ uint16_t MouseButtons(uint16_t buttons)
             Log("Mouse: click at %.0f,%.0f, stage screen %d, summon %d, scores %d", x, y, GameStateStageScreen(), summon, scores);
         held = mouse;
         bool clickIsA = !back && (scores == -2 || scores == 2) && (summon == -2 || summon == 2);
-        buttons |= (mouse & 1 && !turning && clickIsA ? kA : 0) | ((mouse & 2) || (back && (mouse & 1)) ? kB : 0);
+        buttons |= (mouse & 1 && !turning && clickIsA ? kA : 0) | ((mouse & (2 | 8)) || (back && (mouse & 1)) ? kB : 0); // (8: the "back" button, on the side)
     }
     if (stageMode != 0) // (on the map the arrows move the cursor)
         wheelTaps += wheel;
@@ -832,7 +853,131 @@ void UpdatePrompts()
     g_promptGeneration++;
 }
 
+// A picture between the game's last one and its next, part of the way (0 to 1), in the shared texture; the
+// same picture when nothing moves (fresh: a new one of the game's). From Frame.
+void Between(double part, bool fresh)
+{
+    std::unique_lock lock(g_mutex);
+    bool drawn = false;
+    if (g_holding && g_asked == g_askedBefore)
+    {
+        g_betweenPart = float(std::clamp(part, 0.0, 1.0));
+        g_betweenDrawn = false;
+        g_signal.notify_all();
+        g_signal.wait_for(lock, std::chrono::milliseconds(25), [] { return g_betweenPart < 0; });
+        drawn = g_betweenPart < 0 && g_betweenDrawn;
+    }
+    if (g_lastShared && g_sharedHandle != nullptr && !dl_picture_shared(g_sharedHandle, 0))
+        g_sharedPause = 120; // (the game's next picture as pixels, as in GamePicture)
+    if (!drawn && !fresh)
+        dl_picture_same();
+}
+
+double Seconds()
+{
+    static const double frequency = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return double(f.QuadPart); }();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart / frequency;
+}
+
+// Until that time: a precise timer (Windows 10 1803 and later, else Sleep), and the last bit without one
+void WaitUntil(double time)
+{
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    for (double left; (left = time - Seconds()) > 0;)
+    {
+        if (left > 0.0008 && timer != nullptr)
+        {
+            LARGE_INTEGER due;
+            due.QuadPart = -LONGLONG((left - 0.0006) * 1e7);
+            SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+            WaitForSingleObject(timer, 100);
+        }
+        else if (left > 0.002)
+            Sleep(DWORD(left * 1000 - 1));
+        else
+            SwitchToThread();
+    }
+#else
+    (void)time;
+#endif
+}
+
+int GamePicture(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax);
+int g_shownPictures; // those given to DarkLauncher since the last "Pace" line, the ones between too
+
+// DarkLauncher asks for a picture. The game makes 60 a second, by the clock, whatever the screen: its
+// speed, its sound and its input stay the console's. On a faster screen (Windows, with Smooth motion, in
+// play), one is given at each of the screen's refreshes: where things are at that time, on their way
+// between two of the game's steps (gpu.cpp). DarkLauncher leaves the pace to this (DlGame.pace_by_game).
 int Frame(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax)
+{
+#ifndef _WIN32
+    g_shownPictures++;
+    return GamePicture(in, pixels, audio, audioMax); // (Linux: DarkLauncher's pace, 60 a second)
+#else
+    constexpr double kPeriod = 1 / 60.0;
+    static double gameNext, shownNext; // when the game's next picture is due, and the next one shown
+    static unsigned pressed, before;   // the buttons pressed since the game's last picture; those held last time
+    pressed |= in->buttons & ~before;
+    before = in->buttons;
+    static const int testHz = getenv("CD_HZ") ? atoi(getenv("CD_HZ")) : 0; // (tests: as if on such a screen)
+    int hz = std::min(testHz > 0 ? testHz : dl_screen_hz(), 1000);
+    bool faster = hz > 61 && g_smoothSetting != 0 && dl_in_game() && g_lastShared;
+    g_dlGame.fps = faster ? hz : 60; // (what DarkLauncher counts in pictures, the autofire, keeps its pace)
+    double now = Seconds();
+    if (now - gameNext > 4 * kPeriod || gameNext - now > kPeriod)
+        gameNext = now; // the start, back from a pause, far behind: no catching up
+    if (now - shownNext > kPeriod || shownNext - now > kPeriod)
+        shownNext = now;
+    WaitUntil(faster ? shownNext : gameNext);
+    shownNext = faster ? shownNext + 1.0 / hz : gameNext + kPeriod;
+    now = Seconds();
+    // CD_STATS=1: how evenly the pictures go out, every five seconds
+    static const bool stats = getenv("CD_STATS") != nullptr;
+    if (stats && faster)
+    {
+        static double last = now, since = now, worst;
+        static int count, late;
+        double gap = now - last;
+        last = now;
+        count++;
+        late += gap > 1.5 / hz;
+        if (gap > 0.012)
+            Log("Shown: a gap of %.1f ms, stage screen %d", gap * 1000, GameStateStageScreen());
+        worst = std::max(worst, gap);
+        if (now - since >= 5)
+        {
+            Log("Shown: %.1f pictures a second, %d of %d more than half a refresh late, the longest gap %.1f ms", count / (now - since),
+                late, count, worst * 1000);
+            since = now, worst = 0, count = late = 0;
+        }
+    }
+    int frames = 0;
+    g_shownPictures++;
+    bool due = now >= gameNext - 0.0002;
+    if (due)
+    {
+        DlInput input = *in;
+        input.buttons |= pressed;
+        pressed = 0;
+        frames = GamePicture(&input, pixels, audio, audioMax);
+        gameNext += kPeriod;
+        if (!faster || now - (gameNext - kPeriod) < 0.0005)
+            return frames; // the game's own picture, at its time
+    }
+    Between((now - (gameNext - kPeriod)) / kPeriod, due);
+    return frames;
+#endif
+}
+
+// The game's next picture, its input, and the sound of a 60th of a second
+int GamePicture(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax)
 {
     // DarkLauncher's buttons as the game's controller (XINPUT_GAMEPAD bits); with DL_PAD_XBOX they are
     // in the Xbox places, so its A is the controller's A.
@@ -934,9 +1079,11 @@ int Frame(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMax)
     {
         double seconds = (GetTickCount64() - paceStart) / 1000.0;
         if (GameStateNow().pack != 0)
-            Log("Pace: %.1f pictures a second, sound waiting %zu ms at most", pacePictures / seconds, paceSoundMost / 48);
+            Log("Pace: %.1f pictures a second, %.1f shown, sound waiting %zu ms at most", pacePictures / seconds,
+                g_shownPictures / seconds, paceSoundMost / 48);
         paceStart = GetTickCount64();
         pacePictures = 0;
+        g_shownPictures = 0;
         paceSoundMost = 0;
     }
     return int(count);
@@ -973,9 +1120,30 @@ void DlBridgePresentShared(void* handle, uint32_t width, uint32_t height)
     g_pictureWidth = width;
     g_pictureHeight = height;
     g_pictures++;
-    uint64_t asked = g_asked;
+    g_askedBefore = g_asked;
+    g_holding = true;
     g_signal.notify_all();
-    g_signal.wait(lock, [&] { return g_asked != asked; });
+    g_signal.wait(lock, [] { return g_asked != g_askedBefore || g_betweenPart >= 0; });
+}
+
+float DlBridgeBetween()
+{
+    std::lock_guard lock(g_mutex);
+    if (g_asked != g_askedBefore)
+    {
+        g_holding = false;
+        g_betweenPart = -1;
+    }
+    return g_betweenPart;
+}
+
+void DlBridgeBetweenDone(bool drawn)
+{
+    std::unique_lock lock(g_mutex);
+    g_betweenDrawn = drawn;
+    g_betweenPart = -1;
+    g_signal.notify_all();
+    g_signal.wait(lock, [] { return g_asked != g_askedBefore || g_betweenPart >= 0; });
 }
 
 bool DlBridgeSharedWanted()
@@ -1114,11 +1282,15 @@ int DarkLauncherMain(int argc, char* argv[], void (*runGuest)())
 {
     g_runGuest = runGuest;
     LeaveUpdatesToRecompLauncher(argc, argv);
-    static DlGame game{};
+    DlGame& game = g_dlGame;
     game.width = int(kMaxPictureWidth);
     game.height = int(kMaxPictureHeight);
     game.aspect = 16.0 / 9.0;
+#ifdef _WIN32
+    game.pace_by_game = true; // (fps 0 as DarkLauncher starts: as often as Frame gives one)
+#else
     game.fps = 60;
+#endif
     game.audio_rate = kRate;
     game.subtitle = t_subtitle;
     // every text above is in seven of DarkLauncher's languages, Italian included (not yet in Chinese

@@ -109,7 +109,7 @@ Test hooks, as environment variables:
 | `CD_LAUNCHER_SHOT=<file.bmp>` | classic version: draws the start screen once into a file |
 | `CD_ASPECT=<width/height>` | "Fill the screen" as for a screen of those proportions (1.6 for 16:10) |
 | `CD_MOUSE_AT=<s>,<x>,<y>[,<buttons>]` | a pointer at that point of the 1280×720 picture after that many seconds of play |
-| `CD_DRAWLOG=<frame>` or `s<seconds>`, `CD_TEXLOG=1` | logs the draws of one picture; logs (and saves) the small textures |
+| `CD_DRAWLOG=<frame>` or `s<seconds>`, `CD_TEXLOG=1` | logs the draws of one picture (the debug mode's `drawlog <n>`: of the next n); logs (and saves) the small textures |
 | `CD_MEMDUMP=<frame>` or `s<seconds>`, `CD_POKE=<frame>:<hex address>=<value>,…` | saves the game's memory; writes words into it at each picture |
 | `CD_WORDS=<hex address>,…` | logs each of those words of the game's memory when it changes |
 | `CD_SAMPLE=<seconds>[,<times>]` | logs where every guest thread is (the recompiled function), that many times: where the processor time goes |

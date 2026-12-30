@@ -843,7 +843,7 @@ double dl_view_aspect(void) {
   return last;
 }
 
-// A button pressed or released (bit 0 left, 1 right, 2 middle); in play the window keeps the mouse while
+// A button pressed or released (bit 0 left, 1 right, 2 middle, 3 back); in play the window keeps the mouse while
 // one is held, so that its release outside is seen.
 static void mouse_button(unsigned bit, bool down) {
   if (down) mouse_buttons |= bit, mouse_tapped |= bit;
@@ -1250,7 +1250,7 @@ static void background(bool away) {
 }
 
 static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-  if (dl_no_mouse && ((msg >= WM_MOUSEMOVE && msg <= WM_MBUTTONUP) || msg == WM_MOUSEWHEEL || msg == WM_MOUSELEAVE)) return 0;
+  if (dl_no_mouse && ((msg >= WM_MOUSEMOVE && msg <= WM_MBUTTONUP) || msg == WM_MOUSEWHEEL || msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_MOUSELEAVE)) return 0;
   switch (msg) {
     case DL_WM_BACKGROUND: background(wp != 0); return 0;
     case WM_MOUSEMOVE: {
@@ -1283,6 +1283,16 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP: mouse_button(2, false); return 0;
     case WM_MBUTTONDOWN: mouse_button(4, true); return 0;
     case WM_MBUTTONUP: mouse_button(4, false); return 0;
+    case WM_XBUTTONDOWN: // the "back" button, on the side (3.44): in the menus as the right one
+      if (HIWORD(wp) != XBUTTON1) break;
+      if (dl_mode == M_GAME && dl_game->mouse_in_game) dl_mouse_used();
+      mouse_button(8, true);
+      if (dl_mode != M_GAME) dl_key(VK_ESCAPE);
+      return TRUE;
+    case WM_XBUTTONUP:
+      if (HIWORD(wp) != XBUTTON1) break;
+      mouse_button(8, false);
+      return TRUE;
 #ifdef _WIN32
     case WM_SETCURSOR:
       if (pointer_hidden && LOWORD(lp) == HTCLIENT) {
@@ -2789,6 +2799,7 @@ int dl_run(const DlGame *game, int argc, char **argv) {
   u32 bench_shown = 0;
   s16 *audio = audio_max ? malloc((size_t)audio_max * 4) : NULL;
   u32 bench_frames = 0, bench_gaps = 0, bench_new = 0; // bench_new: the pictures that were not the last one again (dl_picture_same)
+  int bench_worst = 0; // the longest time between two pictures, once started (ms)
   u32 bench_turbo = 0, bench_rewind = 0;                // pictures made in fast forward, rewind steps taken
   if (!bench_secs) dl_online_start();
   first_page();
@@ -2809,6 +2820,7 @@ int dl_run(const DlGame *game, int argc, char **argv) {
         if (ahead_want > 0) printf(", run-ahead %d of %d (lowered %d, raised %d)", ahead_level, ahead_want, ahead_lowered, ahead_raised);
         if (bench_turbo) printf(", fast forward %u pictures", bench_turbo);
         if (bench_rewind) printf(", rewind %u steps", bench_rewind);
+        printf(", longest gap %d ms", bench_worst);
         printf("\n");
         if (prof_on) prof_print(bench_frames, prof_thread_ms() - prof_start);
         break;
@@ -2948,6 +2960,7 @@ int dl_run(const DlGame *game, int argc, char **argv) {
         if (last_pic.QuadPart) {
           int gap = (int)((now.QuadPart - last_pic.QuadPart) * 1000 / fq.QuadPart);
           if (gap > perf_worst_now) perf_worst_now = gap;
+          if (bench_frames > 120 && gap > bench_worst) bench_worst = gap;
         }
         last_pic = now;
       }
@@ -3345,6 +3358,8 @@ bool dl_over_message(void *window, unsigned msg, uintptr_t wparam, intptr_t lpar
     case WM_RBUTTONUP:
     case WM_MBUTTONDOWN:
     case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
     case WM_MOUSEWHEEL:
     case WM_MOUSELEAVE: // followed in play too (dl_mouse), taken in the menus
       wnd_proc(h, msg, wp, lp);

@@ -70,7 +70,10 @@ is not.
   smooth or smooth-edged at any window size; HDR (Windows).
 - **Played with the mouse**: the cursor goes straight to the square under the pointer and a click
   deploys a unit; the row of units, the menus and the pause menu follow the pointer, and the button
-  guide shows the keys, the mouse or the controller in use.
+  guide shows the keys, the mouse or the controller in use. On the map, the wheel goes from one unit to
+  the next; the "back" button goes back.
+- **Smooth motion**: the game moves its map 15 times a second; the positions in between are drawn, up to
+  the screen's refresh rate on Windows (60, 144, 240 Hz...), 60 times a second on Linux.
 - **Fills the screen**: on a screen of other proportions (the Steam Deck's 16:10, 21:9...), the game's
   backgrounds widen and the rest stays in the middle, without black bands (Settings, Picture).
 - **Fast forward kept on**: the game's fast forward (RB, held) stays on from one press to the next:

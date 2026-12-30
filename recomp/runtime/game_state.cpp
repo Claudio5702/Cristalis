@@ -349,6 +349,33 @@ void GameStateRequestCursor(int gridX, int gridY)
     g_cursorRequest = gridX << 8 | gridY;
 }
 
+// The number of the unit on each point of the 40 x 40 grid, -1 without one: a table of the map object
+// (+0x21510) that sub_820CB7B8 reads. A unit takes 2 x 2 points, so one with both even: the cursor's.
+bool GameStateNextUnit(int step)
+{
+    constexpr uint32_t kUnitTable = kMapObject + 0x21510;
+    constexpr uint32_t kInHand = kMapObject + 0xCD9C; // the unit chosen in the row, not placed yet (sub_820D3B20 reads it); -1: none
+    if (g_pack == 0 || GameStateMode() != 0 || GameStateStageScreen() != 9 || int32_t(Load32(kInHand)) >= 0)
+        return false;
+    int x, y, request = g_cursorRequest; // (several notches before the game moved it)
+    GameStateCursor(x, y);
+    if (request >= 0)
+        x = request >> 8, y = request & 0xFF;
+    constexpr int kPoints = 19 * 19; // 2 to 38, every other one
+    int from = std::clamp(y / 2 - 1, 0, 18) * 19 + std::clamp(x / 2 - 1, 0, 18);
+    for (int i = 1; i < kPoints; i++)
+    {
+        int at = ((from + step * i) % kPoints + kPoints) % kPoints;
+        int unitX = at % 19 * 2 + 2, unitY = at / 19 * 2 + 2;
+        if (int32_t(Load32(kUnitTable + 4 * uint32_t(unitY * 40 + unitX))) >= 0)
+        {
+            GameStateRequestCursor(unitX, unitY);
+            return true;
+        }
+    }
+    return false;
+}
+
 void GameStateApplyCursor(PPCContext& game)
 {
     int request = g_cursorRequest.exchange(-1);

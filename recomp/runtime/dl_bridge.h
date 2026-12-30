@@ -19,6 +19,11 @@ uint32_t DlBridgeHalves();
 // From the renderer, instead of DlBridgePresent: the picture is in a Direct3D 11 texture shared with
 // DarkLauncher (its NT handle; DarkLauncher 2.40's dl_picture_shared), width x height. Waits the same way.
 void DlBridgePresentShared(void* handle, uint32_t width, uint32_t height);
+// From the renderer, after DlBridgePresentShared: what DarkLauncher asked for. 0 to 1: a picture between
+// the last one and the game's next, that part of the way, in the same texture, then DlBridgeBetweenDone
+// (drawn: false when nothing moved), which waits for what it asks next. Below 0: the game's next one.
+float DlBridgeBetween();
+void DlBridgeBetweenDone(bool drawn);
 // False while DarkLauncher cannot show a shared picture (its own display has no graphics card path yet):
 // the renderer gives the pixels meanwhile.
 bool DlBridgeSharedWanted();

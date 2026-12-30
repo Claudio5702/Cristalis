@@ -94,23 +94,90 @@ static uint64_t g_binSelect = ~0ull;
 static uint64_t g_currentShader[2];
 static std::set<uint64_t> g_knownShaders[2];
 static uint32_t g_drawLogFrame; // CD_DRAWLOG=<frame>: describe every draw of that frame
+static std::atomic<uint32_t> g_drawLogAsked; // (the debug mode's "drawlog <n>": the next n frames)
+static uint32_t g_drawLogAskedEnd;
+void GpuDrawLog(uint32_t frames) { g_drawLogAsked = frames; }
 
 // ---- Smooth motion (the launcher's Picture page, "Smooth motion"; CD_SMOOTH=0 or 1 for tests) ----
 // The game moves its world 15 times a second: one picture in four, the other three draw the same again
 // (seen with CD_DRAWLOG over frames in a row). Each draw is looked for among those of the step before
 // (same texture, same size, nearest place) and drawn on the way from there to where it is now: a quarter
 // of the way more at each picture, there at the next step. Things move 60 times a second, a step (at
-// most 50 ms) behind. The picture of the step a draw is a frame of (an animation) is not changed.
+// most 50 ms) behind. Colours (a square that pulses, a fade) and the width of the life bars follow the
+// same way. The picture of the step a draw is a frame of (an animation) is not changed. The world stands
+// still under the stage's menus: there, only their hand and arrows move.
 struct DrawPlace
 {
-    uint64_t key; // its texture, size and corners
-    float x, y;   // its top left corner, in pixels of the console's picture
+    uint64_t key;            // its texture, size and corners
+    float x, y, width, height; // its top left corner and size, in pixels of the console's picture
+    float r, g, b, a;        // its first corner's colour
+    bool operator==(const DrawPlace& other) const
+    {
+        auto same = [](float one, float two, float within) { return std::fabs(one - two) <= within; };
+        return key == other.key && same(x, other.x, 0.05f) && same(y, other.y, 0.05f) && same(r, other.r, 0.004f) &&
+            same(g, other.g, 0.004f) && same(b, other.b, 0.004f) && same(a, other.a, 0.004f);
+    }
 };
+using DrawPlaces = std::unordered_multimap<uint64_t, DrawPlace>;
 static std::vector<DrawPlace> g_placesNow;    // the draws of the frame being made
 static std::vector<DrawPlace> g_placesLast;   // those of the frame before
-static std::unordered_multimap<uint64_t, std::pair<float, float>> g_placesStep, g_placesStepBefore; // at the last step, the one before
+static DrawPlaces g_placesStep, g_placesStepBefore; // at the last step, the one before
+static DrawPlaces g_barsStep, g_barsStepBefore;     // the thin plain ones among them (life bars), whatever their width
+static DrawPlaces g_growStep, g_growStepBefore;     // all of them during a summon's attack, whatever their size
 static uint32_t g_stepFrame;                  // the frame of the last step
+static uint32_t g_mapFrame;                   // the last frame on the map with no menu over it
+static bool g_stepsEven;                      // the last step came a multiple of four frames after the one before
+constexpr int kSummonScreen = 19;             // (GameStateStageScreen) a summon's attack
+static uint64_t GrowKey(uint64_t key) { return key >> 32; } // (its texture and corners, not its size)
+// A size in tenths of a pixel (the sizes are multiples of 0.675: none falls between two)
+static uint64_t Tenths(float size) { return uint64_t(std::lround(size * 10 + 0.125f)); }
 std::atomic<bool> g_smoothMotion;
+// The draws of the picture shown, kept to draw it again further on its way between two of the game's
+// pictures, on a screen faster than 60 Hz (GpuDrawBetween)
+struct SceneDraw
+{
+    HostDraw draw;          // where the game put it
+    bool moves;             // the rest: what is left of its way at the step (nothing when false)
+    float left, top, moveX, moveY, wider, taller, colour[4];
+};
+static std::vector<SceneDraw> g_scene;
+static size_t g_sceneCount;     // (its vectors are kept from a picture to the next)
+static uint32_t g_scenePart;    // how many of the four pictures of the step went by before this one
+static bool g_sceneMoves;
+
+// The vertices put back on their way: share of what is left of it at the step (1: where they were)
+static void PutBack(std::vector<HostVertex>& vertices, const SceneDraw& scene, float share)
+{
+    for (auto& vertex : vertices)
+    {
+        float w = vertex.w != 0 ? vertex.w : 1;
+        float x = (vertex.x / w * 0.5f + 0.5f) * kHostWidth, y = (0.5f - vertex.y / w * 0.5f) * kHostHeight;
+        vertex.x += (scene.moveX + (x - scene.left) * scene.wider) * share * 2 / kHostWidth * w;
+        vertex.y -= (scene.moveY + (y - scene.top) * scene.taller) * share * 2 / kHostHeight * w;
+        vertex.r += scene.colour[0] * share, vertex.g += scene.colour[1] * share;
+        vertex.b += scene.colour[2] * share, vertex.a += scene.colour[3] * share;
+    }
+}
+
+bool GpuDrawBetween(float part)
+{
+    if (!g_sceneMoves)
+        return false;
+    float share = 1 - (g_scenePart + std::clamp(part, 0.0f, 1.0f)) / 4;
+    static HostDraw moved;
+    for (size_t i = 0; i < g_sceneCount; i++)
+    {
+        const SceneDraw& scene = g_scene[i];
+        if (scene.moves)
+        {
+            moved = scene.draw;
+            PutBack(moved.vertices, scene, share);
+        }
+        RendererDraw(scene.moves ? moved : scene.draw);
+    }
+    return true;
+}
+
 static bool Smooth()
 {
     static const char* forced = getenv("CD_SMOOTH");
@@ -623,47 +690,115 @@ static void Draw(uint32_t initiator, uint32_t indexBase)
     draw.scissor[3] = clamp((bottomRight >> 16) & 0x7FFF, kHostHeight);
 
     uint64_t smoothStart = Micros();
+    SceneDraw* scene = nullptr;
     if (Smooth() && !draw.vertices.empty())
     {
         float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
+        float uLow = 1e9f, uHigh = -1e9f, vLow = 1e9f, vHigh = -1e9f;
         for (auto& vertex : draw.vertices)
         {
             float w = vertex.w != 0 ? vertex.w : 1;
             float x = (vertex.x / w * 0.5f + 0.5f) * kHostWidth, y = (0.5f - vertex.y / w * 0.5f) * kHostHeight;
             left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+            uLow = std::min(uLow, vertex.u), uHigh = std::max(uHigh, vertex.u), vLow = std::min(vLow, vertex.v), vHigh = std::max(vHigh, vertex.v);
         }
-        // the key: its texture, its size (tenths of a pixel) and how many corners
-        uint64_t key = (draw.texture.present ? uint64_t(draw.texture.address) : 0) << 32 ^
-            uint64_t(std::lround((right - left) * 10)) << 16 ^ uint64_t(std::lround((bottom - top) * 10)) ^ uint64_t(draw.vertices.size()) << 56;
-        g_placesNow.push_back({ key, left, top });
-        // a moving thing only (the backgrounds, as wide as the picture, never move), on the map itself and
-        // with no menu over it: the texts that change (a unit's description in the row of units) would
-        // otherwise slide from the letters that were there
-        int gridX, gridY;
-        bool onMap = GameStateStageScreen() == 9 && GameStateGridPoint((left + right) / 2, (top + bottom) / 2, gridX, gridY) &&
-            (top + bottom) / 2 < kBottomBarTop; // (the bar of gold and its messages lies over the map's last rows)
-        uint32_t frame = g_frameCount + 1, since = frame - g_stepFrame;
+        float width = right - left, height = bottom - top;
+        // the keys: its texture, its size (tenths of a pixel) and how many corners; a bar's, without its width
+        uint64_t barKey = uint64_t(draw.texture.present ? draw.texture.address : 0) << 32 ^
+            Tenths(height) ^ uint64_t(draw.vertices.size()) << 56;
+        uint64_t key = barKey ^ Tenths(width) << 16;
+        const HostVertex first = draw.vertices[0];
+        if (g_sceneCount == g_scene.size())
+            g_scene.emplace_back();
+        scene = &g_scene[g_sceneCount++];
+        scene->moves = false;
+        DrawPlace place{ key, left, top, width, height, first.r, first.g, first.b, first.a };
+        g_placesNow.push_back(place);
+
+        // What may move. On the map: everything, but the small texts and icons around it only straight up or
+        // down, as the messages of the bar do (those go on under the menus): a text that changes would
+        // otherwise slide from the same letters nearby. On any other screen, for the same reason, only what
+        // shows a whole texture (the hand, the arrows, never a letter), and not far.
+        uint32_t frame = g_frameCount + 1;
+        int screen = GameStateStageScreen();
+        static uint32_t otherFrame; // the last one not on the map alone
+        if (screen == 9)
+            g_mapFrame = frame;
+        else
+            otherFrame = frame;
+        bool onMap = g_mapFrame != 0 && frame - g_mapFrame < 8; // (a menu just opened: the last step ends its way)
+        float centreX = (left + right) / 2, centreY = (top + bottom) / 2;
+        bool textured = draw.texture.present, letter = textured && draw.texture.width >= 1024; // (the letters' texture: 2048 x 1696)
+        bool inBar = screen >= 0 && centreY > kBottomBarTop && centreX > kBottomBarLeft;
+        bool upDownOnly = textured && height <= 48 && (inBar || (letter && onMap && (centreX < 300 || centreX > 980)));
+        bool whole = textured && uHigh - uLow > 0.98f && vHigh - vLow > 0.98f;
+        // a menu's text, opened from the map or over it: never (W2's summons slid from the units' text)
+        bool still = letter && !inBar && (screen != 9 || frame - otherFrame < 8);
+        float reach = still ? 0.1f : upDownOnly ? 12.0f : onMap ? 24.0f : whole && width < 200 ? 8.0f : 0.1f; // farther than that: another thing, or a jump
+
+        uint32_t since = frame - g_stepFrame;
         bool stepNow = g_stepFrame != 0 && since % 4 == 0; // (the steps come one picture in four: this one likely is)
-        auto& before = stepNow ? g_placesStep : g_placesStepBefore;
         uint32_t k = stepNow ? 0 : since;
-        if (onMap && k < 4 && right - left < 400 && bottom - top < 400)
+        if (g_stepsEven && k < 4)
         {
-            float bestX = 0, bestY = 0, best = 24 * 24; // farther than that: another thing, or a jump
-            auto [from, to] = before.equal_range(key);
-            for (auto it = from; it != to; ++it)
+            const DrawPlace* from = nullptr;
+            float best = 1e9f;
+            auto look = [&](const DrawPlaces& places, uint64_t wanted)
             {
-                float dx = it->second.first - left, dy = it->second.second - top, distance = dx * dx + dy * dy;
-                if (distance < best)
-                    best = distance, bestX = dx, bestY = dy;
-            }
-            float share = 1 - k / 4.0f; // how much of the way is still to go
-            if (best < 24 * 24 && (bestX != 0 || bestY != 0))
-                for (auto& vertex : draw.vertices)
+                auto [it, end] = places.equal_range(wanted);
+                for (; it != end; ++it)
                 {
-                    float w = vertex.w != 0 ? vertex.w : 1;
-                    vertex.x += bestX * share * 2 / kHostWidth * w;
-                    vertex.y -= bestY * share * 2 / kHostHeight * w;
+                    float dx = it->second.x - left, dy = it->second.y - top, distance = dx * dx + dy * dy;
+                    float score = distance + 200 * (std::fabs(it->second.r - first.r) + std::fabs(it->second.g - first.g) + std::fabs(it->second.b - first.b) + std::fabs(it->second.a - first.a)); // (a letter, not its shadow)
+                    if (distance < reach * reach && score < best && !(upDownOnly && std::fabs(dx) > 0.1f))
+                        best = score, from = &it->second;
                 }
+            };
+            // a summon's attack: what grows or shrinks where it is (the ring, the sparks), and the shafts of
+            // light, which go up or down by up to 150 pixels a step
+            if (screen == kSummonScreen && textured && !letter)
+            {
+                auto [it, end] = (stepNow ? g_growStep : g_growStepBefore).equal_range(GrowKey(key));
+                for (; it != end; ++it)
+                {
+                    const DrawPlace& other = it->second;
+                    float dx = std::fabs(other.x + other.width / 2 - centreX), dy = std::fabs(other.y + other.height / 2 - centreY);
+                    bool inPlace = dx < 2 && dy < 2 && other.width > width * 0.6f && other.width < width * 1.6f &&
+                        other.height > height * 0.6f && other.height < height * 1.6f;
+                    bool shaft = other.key == key && height > width * 8 && dx < 0.1f && dy < 200;
+                    if ((inPlace || shaft) && dx + dy < best)
+                        best = dx + dy, from = &other;
+                }
+            }
+            if (from == nullptr)
+                look(stepNow ? g_placesStep : g_placesStepBefore, key);
+            // a life bar that lost some of its width since
+            if (from == nullptr && onMap && !textured && height < 12)
+                look(stepNow ? g_barsStep : g_barsStepBefore, barKey);
+            if (from != nullptr)
+            {
+                scene->left = left, scene->top = top;
+                scene->moveX = from->x - left, scene->moveY = from->y - top;
+                scene->wider = width > 0.01f && from->key != key ? from->width / width - 1 : 0;
+                scene->taller = height > 0.01f && from->key != key ? from->height / height - 1 : 0;
+                float colour[4] = { from->r - first.r, from->g - first.g, from->b - first.b, from->a - first.a };
+                bool flash = false; // (a colour that changes at once stays as it is)
+                for (float part : colour)
+                    flash |= std::fabs(part) > 0.5f;
+                bool moves = scene->moveX != 0 || scene->moveY != 0 || scene->wider != 0 || scene->taller != 0;
+                for (int i = 0; i < 4; i++)
+                {
+                    scene->colour[i] = flash ? 0 : colour[i];
+                    moves |= scene->colour[i] != 0;
+                }
+                if (moves)
+                {
+                    scene->moves = g_sceneMoves = true;
+                    g_scenePart = k;
+                    scene->draw.vertices = draw.vertices; // where the game put them, before they are put back
+                    PutBack(draw.vertices, *scene, 1 - k / 4.0f); // how much of the way is still to go
+                }
+            }
         }
     }
 
@@ -673,7 +808,8 @@ static void Draw(uint32_t initiator, uint32_t indexBase)
     // (CD_DRAWLOG=s<seconds>,<frames>: that many frames in a row)
     static const char* drawLogCount = getenv("CD_DRAWLOG") ? strchr(getenv("CD_DRAWLOG"), ',') : nullptr;
     static const uint32_t drawLogFrames = drawLogCount ? uint32_t(atoi(drawLogCount + 1)) : 1;
-    if (g_drawLogFrame != 0 && g_frameCount + 1 >= g_drawLogFrame && g_frameCount + 1 < g_drawLogFrame + drawLogFrames && !draw.vertices.empty())
+    if (((g_drawLogFrame != 0 && g_frameCount + 1 >= g_drawLogFrame && g_frameCount + 1 < g_drawLogFrame + drawLogFrames) ||
+        g_frameCount < g_drawLogAskedEnd) && !draw.vertices.empty())
     {
         float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
         for (auto& vertex : draw.vertices)
@@ -690,6 +826,12 @@ static void Draw(uint32_t initiator, uint32_t indexBase)
 
     uint64_t before = Micros();
     RendererDraw(draw);
+    if (scene != nullptr)
+    {
+        if (scene->moves)
+            draw.vertices.swap(scene->draw.vertices);
+        scene->draw = std::move(draw);
+    }
     g_statDrawMicros += Micros() - before;
     g_statDraws++;
 }
@@ -855,22 +997,34 @@ static void ExecuteType3(uint32_t opcode, uint32_t address, uint32_t count)
     case PM4_XE_SWAP:
     {
         uint64_t before = Micros();
-        RendererPresent();
+        RendererPresent(); // (and the pictures between this one and the next: GpuDrawBetween)
         g_statPresentMicros += Micros() - before;
+        g_sceneCount = 0;
+        g_sceneMoves = false;
         ++g_frameCount;
+        if (uint32_t asked = g_drawLogAsked.exchange(0))
+            g_drawLogAskedEnd = g_frameCount + asked;
         if (Smooth())
         {
-            // a step of the game: some draw stands elsewhere than in the frame before
-            bool moved = false;
-            for (size_t i = 0; i < g_placesNow.size() && i < g_placesLast.size() && !moved; i++)
-                moved = g_placesNow[i].key == g_placesLast[i].key &&
-                    (std::fabs(g_placesNow[i].x - g_placesLast[i].x) > 0.05f || std::fabs(g_placesNow[i].y - g_placesLast[i].y) > 0.05f);
-            if (moved)
+            // a step of the game: some draw is not as in the frame before
+            if (g_placesNow != g_placesLast)
             {
-                g_placesStepBefore = std::move(g_placesStep);
+                g_stepsEven = (g_frameCount - g_stepFrame) % 4 == 0;
+                g_placesStepBefore.swap(g_placesStep);
+                g_barsStepBefore.swap(g_barsStep);
+                g_growStepBefore.swap(g_growStep);
+                g_growStep.clear();
+                bool summon = GameStateStageScreen() == kSummonScreen;
                 g_placesStep.clear();
+                g_barsStep.clear();
                 for (auto& place : g_placesNow)
-                    g_placesStep.emplace(place.key, std::make_pair(place.x, place.y));
+                {
+                    g_placesStep.emplace(place.key, place);
+                    if (summon)
+                        g_growStep.emplace(GrowKey(place.key), place);
+                    if (uint32_t(place.key >> 32 & 0xFFFFFF) == 0 && (place.key & 0xFFFF) < 120)
+                        g_barsStep.emplace(place.key ^ Tenths(place.width) << 16, place);
+                }
                 g_stepFrame = g_frameCount;
             }
             g_placesLast = std::move(g_placesNow);
