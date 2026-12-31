@@ -27,6 +27,7 @@ extern "C"
 // dl_recomplauncher.c
 void CdSetLauncherFolder(const char* folder);
 bool CdHideUpdatePage(void);
+bool CdForgetForcedClose(const char* mark);
 }
 
 #include <windows.h>
@@ -1303,6 +1304,8 @@ int DarkLauncherMain(int argc, char* argv[], void (*runGuest)())
         static char option[] = "--ini", ini[] = FILE_STEM ".ini";
         arguments.insert(arguments.end(), { option, ini });
         argc = int(arguments.size());
+        if (UnderRecompLauncher() && CdForgetForcedClose(FILE_STEM ".ini.running"))
+            Log("RecompLauncher: the last run was closed from outside, not a crash: no safe mode");
     }
     arguments.push_back(nullptr);
     argv = arguments.data();

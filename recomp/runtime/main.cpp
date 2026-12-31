@@ -711,7 +711,7 @@ static void SamplerThread(int, int)
 {
 }
 
-static void CrashSignal(int, siginfo_t* info, void*)
+static void CrashSignal(int number, siginfo_t* info, void*)
 {
     uintptr_t address = uintptr_t(info->si_addr);
     if (address >= uintptr_t(g_base) && address < uintptr_t(g_base) + 0x100000000ull)
@@ -719,6 +719,14 @@ static void CrashSignal(int, siginfo_t* info, void*)
     else
         Log("FATAL: access violation at host address %p", (void*)address);
     DumpGuestState();
+    // Under RecompLauncher the signal is given back: DarkLauncher then notes the error in its mark, which
+    // tells a crash from Close Game at the next start (CdForgetForcedClose).
+    const char* launcher = getenv("RECOMPLAUNCHER");
+    if (launcher != nullptr && strcmp(launcher, "1") == 0)
+    {
+        signal(number, SIG_DFL);
+        return;
+    }
     _exit(3);
 }
 #endif
