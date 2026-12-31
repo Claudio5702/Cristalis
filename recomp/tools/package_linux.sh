@@ -41,6 +41,8 @@ cat > "$dest/crystal_defenders.sh" <<'EOF'
 cd "$(dirname "$(readlink -f "$0")")" && exec ./crystal_defenders "$@"
 EOF
 chmod +x "$dest/crystal_defenders.sh" "$dest/crystal_defenders"
+# How RecompLauncher sets the game up and starts it
+cp "$here/../../recomplauncher.json" "$dest/"
 
 # The licenses: this project's and DarkLauncher's (MIT), FFmpeg's (LGPL 2.1, built in) and SDL3's
 # (zlib), when found.
