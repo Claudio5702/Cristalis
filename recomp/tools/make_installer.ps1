@@ -149,7 +149,8 @@ Build-Program $out 'crystal_defenders.ico' 'Cristalis setup' 'Cristalis-Setup' @
 # The same files as a portable zip, the program at its top, beside the installer: for RecompLauncher,
 # which installs and updates games as plain folders (Claudio5702/Cristalis#2), and for anyone who
 # prefers no installer. No settings file in it (an update would replace the player's): the program
-# writes its own on the first start, and asks for the player's copy of the game then.
+# writes its own on the first start, and asks for the player's copy of the game then. With
+# recomplauncher.json, which tells RecompLauncher how to set the game up and start it.
 $zip = Join-Path $Output "Cristalis-v$version-Windows-x64.zip"
 Get-ChildItem -LiteralPath $Output -Filter 'Cristalis-v*-Windows-x64.zip' | Remove-Item
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -158,5 +159,6 @@ try {
     foreach ($name in $files.Keys) {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $files[$name], $name, [IO.Compression.CompressionLevel]::Optimal)
     }
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path (Split-Path $recomp) 'recomplauncher.json'), 'recomplauncher.json')
 } finally { $archive.Dispose() }
-'{0}  ({1:N0} octets, {2} fichiers)' -f $zip, (Get-Item -LiteralPath $zip).Length, $files.Count
+'{0}  ({1:N0} octets, {2} fichiers)' -f $zip, (Get-Item -LiteralPath $zip).Length, ($files.Count + 1)

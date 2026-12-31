@@ -1,0 +1,165 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "Claudio5702/Cristalis",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Crystal Defenders for Xbox 360: the package file from the console, or a folder with default.xex and Media.",
+      "help": "On the console's storage, the package is the file with a long name in 58410989/000D0000.",
+      "formats": [{ "type": "file" }, { "type": "folder" }],
+      "check": { "ids": ["58410989"] }
+    }
+  ],
+  "prepare": {
+    "program": ["crystal_defenders.exe", "crystal_defenders.sh"],
+    "args": ["--prepare", "--game={input:game}", "--data", "{data}"],
+    "done": ["{data}/game/default.xex"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["crystal_defenders.exe", "crystal_defenders.sh"],
+    "args": ["--play", "--data", "{data}"],
+    "opens": "game"
+  },
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/crystal_defenders.ini" }] }
+  ],
+  "saves": ["{data}/saves"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "saves": [{ "path": "{data}/saves" }],
+    "logs": [{ "path": "{data}" }],
+    "captures": [{ "path": "{data}/captures" }]
+  },
+  "actions": [
+    { "id": "captures", "label": "Open Screenshots", "help": "The screenshots you took in the game with F12.", "open": "captures" }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen", "label": "Full Screen", "group": "Picture",
+      "help": "Big Picture mode always starts full screen.",
+      "choices": [
+        { "label": "Off", "set": { "fullscreen": "0" } },
+        { "label": "On", "set": { "fullscreen": "1" } }
+      ],
+      "defaults": { "fullscreen": "0" }
+    },
+    {
+      "id": "resolution", "label": "Internal Resolution", "group": "Picture",
+      "help": "The size the game draws at. 1280 x 720 is the console's own.",
+      "choices": [
+        { "label": "1280 x 720", "set": { "internal_size": "0" } },
+        { "label": "1920 x 1080", "set": { "internal_size": "1" } },
+        { "label": "2560 x 1440", "set": { "internal_size": "2" } },
+        { "label": "3840 x 2160", "set": { "internal_size": "3" } }
+      ],
+      "defaults": { "internal_size": "0" }
+    },
+    {
+      "id": "filter", "label": "Filter", "group": "Picture",
+      "help": "How the picture is fitted to your screen. Smooth edges straightens slanted lines; xBR rounds them.",
+      "choices": [
+        { "label": "Sharp", "set": { "smooth": "0" } },
+        { "label": "Smooth", "set": { "smooth": "1" } },
+        { "label": "Smooth edges", "set": { "smooth": "2" } },
+        { "label": "xBR", "set": { "smooth": "3" } }
+      ],
+      "defaults": { "smooth": "0" }
+    },
+    {
+      "id": "integer_scale", "label": "Integer Scaling", "group": "Picture",
+      "help": "Enlarges the picture by whole numbers only, so every pixel has the same size.",
+      "choices": [
+        { "label": "Off", "set": { "integer_scale": "0" } },
+        { "label": "On", "set": { "integer_scale": "1" } }
+      ],
+      "defaults": { "integer_scale": "0" }
+    },
+    {
+      "id": "fill_screen", "label": "Fill the Screen", "group": "Picture",
+      "help": "On a screen that isn't 16:9, stretches the game's backgrounds instead of showing black bands. The map and the units keep their shape.",
+      "choices": [
+        { "label": "On", "set": { "fill_screen": "1" } },
+        { "label": "Off", "set": { "fill_screen": "0" } }
+      ],
+      "defaults": { "fill_screen": "1" }
+    },
+    {
+      "id": "smooth_motion", "label": "Smooth Motion", "group": "Picture",
+      "help": "The game moves its map 15 times a second. This draws the positions in between.",
+      "choices": [
+        { "label": "On", "set": { "smooth_motion": "1" } },
+        { "label": "Off", "set": { "smooth_motion": "0" } }
+      ],
+      "defaults": { "smooth_motion": "1" }
+    },
+    {
+      "id": "vsync", "label": "Vertical Sync", "group": "Picture",
+      "help": "Shows each picture in time with your screen, against tearing. Turn it off if the sound stutters.",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "0" } },
+        { "label": "On", "set": { "vsync": "1" } }
+      ],
+      "defaults": { "vsync": "0" }
+    },
+    {
+      "id": "show_fps", "label": "Show FPS", "group": "Picture",
+      "choices": [
+        { "label": "Off", "set": { "show_fps": "0" } },
+        { "label": "On", "set": { "show_fps": "1" } },
+        { "label": "Detailed", "set": { "show_fps": "2" } }
+      ],
+      "defaults": { "show_fps": "0" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Sound and Controls",
+      "slider": { "key": "volume", "min": 0, "max": 10, "step": 1, "format": "%g" },
+      "defaults": { "volume": "10" }
+    },
+    {
+      "id": "rumble", "label": "Vibration", "group": "Sound and Controls",
+      "choices": [
+        { "label": "On", "set": { "rumble": "1" } },
+        { "label": "Off", "set": { "rumble": "0" } }
+      ],
+      "defaults": { "rumble": "1" }
+    },
+    {
+      "id": "bg_pause", "label": "Pause in the Background", "group": "Game",
+      "help": "Pauses the game while another window is in front.",
+      "choices": [
+        { "label": "On", "set": { "bg_pause": "1" } },
+        { "label": "Off", "set": { "bg_pause": "0" } }
+      ],
+      "defaults": { "bg_pause": "1" }
+    },
+    {
+      "id": "game_language", "label": "Game Language", "group": "Game",
+      "help": "The language of the game's own texts.",
+      "choices": [
+        { "label": "Your system's", "set": { "game_language": "0" } },
+        { "label": "English", "set": { "game_language": "2" } },
+        { "label": "Français", "set": { "game_language": "1" } },
+        { "label": "Deutsch", "set": { "game_language": "3" } },
+        { "label": "Español", "set": { "game_language": "4" } },
+        { "label": "Italiano", "set": { "game_language": "5" } },
+        { "label": "日本語", "set": { "game_language": "6" } }
+      ],
+      "defaults": { "game_language": "0" }
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": { "d3d11": "11_0" },
+      "minimum": { "os": "Windows 10 or 11, 64-bit", "gpu": "A Direct3D 11 graphics card" }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": { "opengl": "3.3" },
+      "minimum": { "os": "x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3.5 and later)" }
+    },
+    "notes": "The Linux build is experimental. It needs OpenGL, FreeType and fontconfig from the system."
+  }
+}

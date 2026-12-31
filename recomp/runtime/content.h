@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <string>
 
+// The folder given with --data, or by RecompLauncher (RECOMPLAUNCHER_DATA): the game, the saves, the
+// settings, the log and the captures are there. Empty without one: they are in the program's folder.
+extern std::filesystem::path g_dataFolder;
 // Directory holding default.xex: the root of game:\.
 std::filesystem::path GameRoot();
 // Host directory holding one sub-directory per content package: the "saves" folder.

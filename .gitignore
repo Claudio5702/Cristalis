@@ -10,6 +10,7 @@
 !/build.ps1
 !/recompile.ps1
 !/project.h
+!/recomplauncher.json
 !/kit/
 !/docs/
 !/recomp/

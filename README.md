@@ -4,6 +4,8 @@
 
 ***English** · [Français](README.fr.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Italiano](README.it.md) · [日本語](README.ja.md)*
 
+<a href="https://recomplauncher.com/game/cristalis"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 ![The settings screen, DarkLauncher in the colours of the game](docs/screenshots/launcher-en.png)
 
 This project runs Crystal Defenders, the Xbox Live Arcade game, as a native Windows program: the

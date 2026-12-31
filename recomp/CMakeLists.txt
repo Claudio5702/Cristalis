@@ -65,6 +65,7 @@ if(WIN32)
     set(PLATFORM_SOURCES runtime/renderer.cpp resources/crystal_defenders.rc)
     if(CD_DARKLAUNCHER)
         file(GLOB DARKLAUNCHER_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../kit/launcher/*.c)
+        list(APPEND DARKLAUNCHER_SOURCES runtime/dl_recomplauncher.c)
         set_source_files_properties(${DARKLAUNCHER_SOURCES} PROPERTIES COMPILE_OPTIONS "-std=c11;-Wno-missing-braces")
         list(APPEND PLATFORM_SOURCES runtime/darklauncher.cpp runtime/art.cpp runtime/debug_script.cpp ${DARKLAUNCHER_SOURCES})
     endif()
@@ -124,7 +125,7 @@ else()
         add_library(darklauncher STATIC
             ${KIT}/dl_app.c ${KIT}/dl_menu.c ${KIT}/dl_draw.c ${KIT}/dl_text.c ${KIT}/dl_saves.c ${KIT}/dl_achieve.c
             ${KIT}/dl_packs.c ${KIT}/dl_input.c ${KIT}/linux/dl_gdi.c ${KIT}/linux/dl_icons.c ${KIT}/linux/dl_win32.c
-            ${KIT}/linux/dl_pads.c ${KIT}/linux/dl_gl.c)
+            ${KIT}/linux/dl_pads.c ${KIT}/linux/dl_gl.c runtime/dl_recomplauncher.c)
         target_include_directories(darklauncher PRIVATE ${KIT}/linux/include ${KIT} ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(darklauncher PRIVATE -std=gnu11 -Wno-missing-braces -Wno-unused-parameter)
         target_link_libraries(darklauncher PUBLIC PkgConfig::SDL PkgConfig::TEXT OpenGL::GL m)

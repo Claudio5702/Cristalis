@@ -13,6 +13,7 @@
 #include "achievements.h"
 #include "art.h"
 #include "config.h"
+#include "content.h"
 #include "debug_script.h"
 #include "game_state.h"
 #include "gpu.h"
@@ -23,6 +24,10 @@ extern "C"
 {
 #include "dl.h"
 #include "project.h" // GAME_VERSION
+// dl_recomplauncher.c
+void CdSetLauncherFolder(const char* folder);
+bool CdHideUpdatePage(void);
+bool CdForgetForcedClose(const char* mark);
 }
 
 #include <windows.h>
@@ -359,8 +364,19 @@ const DlRow kLanguageLink[] =
     { DL_PAGE, t_gameLanguage, t_hGameLanguage, nullptr, 0, nullptr, nullptr, nullptr, 0 /* set in Setup */ },
 };
 
+// Started by RecompLauncher
+bool UnderRecompLauncher()
+{
+    const char* launcher = getenv("RECOMPLAUNCHER");
+    return launcher != nullptr && strcmp(launcher, "1") == 0;
+}
+
 void Setup()
 {
+    if (!g_dataFolder.empty())
+        CdSetLauncherFolder(g_dataFolder.string().c_str());
+    if (UnderRecompLauncher() && !CdHideUpdatePage())
+        Log("RecompLauncher: no page of the look for a new version to hide");
     g_languagePage = dl_page(t_tabGameLanguage, kLanguageRows, int(sizeof(kLanguageRows) / sizeof(kLanguageRows[0])));
     static DlRow link[1];
     link[0] = kLanguageLink[0];
@@ -1244,8 +1260,7 @@ bool DlBridgePrompt(uint32_t* pixels, uint32_t width, uint32_t height)
 // them ("Never update yourself when RECOMPLAUNCHER=1", its developer guide), so the two never fight.
 static void LeaveUpdatesToRecompLauncher(int argc, char* argv[])
 {
-    const char* launcher = getenv("RECOMPLAUNCHER");
-    if (launcher == nullptr || strcmp(launcher, "1") != 0)
+    if (!UnderRecompLauncher())
         return;
     std::filesystem::path ini;
     for (int k = 1; k + 1 < argc; k++)
@@ -1281,6 +1296,27 @@ static void LeaveUpdatesToRecompLauncher(int argc, char* argv[])
 int DarkLauncherMain(int argc, char* argv[], void (*runGuest)())
 {
     g_runGuest = runGuest;
+    // With a data folder (the current one by now, see main) the settings are there too; by its name alone,
+    // as DarkLauncher does not read every character in a path.
+    std::vector<char*> arguments(argv, argv + argc);
+    if (!g_dataFolder.empty() && std::none_of(argv, argv + argc, [](const char* a) { return strcmp(a, "--ini") == 0; }))
+    {
+        static char option[] = "--ini", ini[] = FILE_STEM ".ini";
+        arguments.insert(arguments.end(), { option, ini });
+        argc = int(arguments.size());
+        if (UnderRecompLauncher() && CdForgetForcedClose(FILE_STEM ".ini.running"))
+            Log("RecompLauncher: the last run was closed from outside, not a crash: no safe mode");
+    }
+    arguments.push_back(nullptr);
+    argv = arguments.data();
+    // RecompLauncher's Big Picture is a television's interface like Steam's, which DarkLauncher knows:
+    // full screen for this run, a controller's buttons shown.
+    const char* mode = getenv("RECOMPLAUNCHER_MODE");
+    if (UnderRecompLauncher() && mode != nullptr && strcmp(mode, "bigpicture") == 0 && getenv("DL_CONSOLE") == nullptr)
+    {
+        static char console[] = "DL_CONSOLE=1";
+        putenv(console);
+    }
     LeaveUpdatesToRecompLauncher(argc, argv);
     DlGame& game = g_dlGame;
     game.width = int(kMaxPictureWidth);
