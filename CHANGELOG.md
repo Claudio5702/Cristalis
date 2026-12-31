@@ -7,6 +7,18 @@ changes (2.0) for a change of the whole. Each
 version has its Git tag (`v1.0`, `v1.01`...). What is new in a version is also shown once in the game,
 on DarkLauncher's "What's new" page.
 
+## Next version
+
+- **Set up and started from RecompLauncher**: each release has a `recomplauncher.json`. RecompLauncher
+  asks for your copy of the game, installs it, starts straight into the game and shows its main settings
+  on the game's page.
+- Under RecompLauncher the game, the saves, the settings and the screenshots are now in the `recompdata`
+  folder. **If you already play with RecompLauncher**, move your `saves` folder into `recompdata` to
+  keep your saves.
+- Closing the game with RecompLauncher's Close Game no longer brings safe mode at the next start; a real
+  crash still does.
+- New options, for any launcher: `--data <folder>` and `--prepare` (see `docs/DEVELOPERS.md`).
+
 ## 1.12
 
 - **Pictures at the screen's rate** (Windows; Claudio5702/Cristalis#3): with Smooth motion, what moves on

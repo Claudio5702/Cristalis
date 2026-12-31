@@ -96,6 +96,15 @@ build\crystal_defenders.exe <default.xex> --bench 30 --ini <copy.ini>           
 Other options: `--play` (straight into the game), `--nomouse`, `--no-theme` (DarkLauncher's own look),
 `--no-launcher` (classic version: no start screen).
 
+For a launcher (RecompLauncher uses both, see `recomplauncher.json`; without them nothing changes):
+
+- `--data <folder>`: the game, the saves, the settings, the log and the captures in that folder, not
+  beside the program. A folder without its full path is looked for from the program's. The variable
+  `RECOMPLAUNCHER_DATA` does the same.
+- `--prepare --game=<the player's copy>`: installs the game into `<data folder>\game` without a window and
+  ends, with 0 once it is there. The copy is the console's package, its folder, or a folder with
+  `default.xex` and `Media`. Without `--game` it only checks that the installed game is whole.
+
 Test hooks, as environment variables:
 
 | | |
