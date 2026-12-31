@@ -68,6 +68,16 @@
       "defaults": { "smooth": "0" }
     },
     {
+      "id": "crt", "label": "CRT Filter", "group": "Picture",
+      "help": "Imitates a CRT television: scanlines, color stripes and softened edges. Curved also bulges the picture.",
+      "choices": [
+        { "label": "Off", "set": { "crt": "0" } },
+        { "label": "Flat", "set": { "crt": "1" } },
+        { "label": "Curved", "set": { "crt": "2" } }
+      ],
+      "defaults": { "crt": "0" }
+    },
+    {
       "id": "integer_scale", "label": "Integer Scaling", "group": "Picture",
       "help": "Enlarges the picture by whole numbers only, so every pixel has the same size.",
       "choices": [

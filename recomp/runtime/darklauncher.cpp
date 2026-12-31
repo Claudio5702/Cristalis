@@ -371,6 +371,46 @@ bool UnderRecompLauncher()
     return launcher != nullptr && strcmp(launcher, "1") == 0;
 }
 
+// The saves of a RecompLauncher player from before 1.12.1, still beside the program: the game now keeps
+// them in RecompLauncher's data folder and would seem to start from nothing. Only said, never moved
+// (RecompLauncher's rule for its games); said at each start, until that folder is moved.
+// Two short notes in turn: one line of the screen holds about 45 letters.
+const DlText t_oldSaves = { L"以前のセーブデータが見つかりました", L"Anciennes sauvegardes trouvées", L"Old saves found", L"Partidas antiguas encontradas",
+    L"Saves antigos encontrados", L"Alte Spielstände gefunden", L"Vecchi salvataggi trovati" };
+const DlText t_moveSaves = { L"「saves」を「recompdata」へ移動してください", L"Déplacez « saves » dans « recompdata »", L"Move \"saves\" into \"recompdata\"",
+    L"Mueve «saves» a «recompdata»", L"Mova \"saves\" para \"recompdata\"", L"„saves“ nach „recompdata“ verschieben",
+    L"Sposta \"saves\" in \"recompdata\"" };
+
+void TellOldSaves()
+{
+    static const bool found = []
+    {
+        if (g_dataFolder.empty() || !UnderRecompLauncher())
+            return false;
+        wchar_t program[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, program, MAX_PATH);
+        const std::filesystem::path old = std::filesystem::path(program).parent_path() / "saves";
+        std::error_code error;
+        if (std::filesystem::equivalent(old, g_dataFolder / "saves", error))
+            return false;
+        std::error_code missing;
+        const bool any = std::filesystem::is_directory(old, missing) && !std::filesystem::is_empty(old, missing) && !missing;
+        if (any)
+            Log("RecompLauncher: old saves beside the program, not used: move that saves folder into the data folder");
+        return any;
+    }();
+    if (!found || !dl_in_game())
+        return;
+    // a note stays 2.5 seconds: given again for 12
+    static const uint64_t start = GetTickCount64();
+    static uint64_t last = 0;
+    const uint64_t now = GetTickCount64();
+    if (now - start > 12000 || now - last < 1000)
+        return;
+    last = now;
+    dl_note(dl_tr((now - start) / 3000 % 2 == 0 ? t_oldSaves : t_moveSaves));
+}
+
 void Setup()
 {
     if (!g_dataFolder.empty())
@@ -462,31 +502,38 @@ const DlText t_news = {
     L"画面に合わせた動き|マップ上のものの動きが、画面のリフレッシュレート（60、144、240 Hz など）に合わせて描かれます（Windows）。Linux と Steam Deck は毎秒 60 回のままです。\n"
     L"マウス|マップ上でホイールを回すと、配置したユニットを順に選べます。横の「戻る」ボタンで戻ります。\n"
     L"コントローラーなしでも|コントローラーがないとき、1 秒ごとに起きていた小さな引っかかりを直しました。\n"
-    L"文字の表示|W2 の召喚画面などで、説明の文字が乱れることがありました。直りました。",
+    L"文字の表示|W2 の召喚画面などで、説明の文字が乱れることがありました。直りました。\n"
+    L"RecompLauncher|ゲームの準備、起動、主な設定が RecompLauncher からできるようになりました。",
     L"À la vitesse de votre écran|Ce qui bouge sur la carte est maintenant dessiné à la fréquence de l'écran : 60, 144, 240 Hz… (Windows ; Linux et Steam Deck restent à 60).\n"
     L"La souris|Sur la carte, la molette passe d'une de vos unités à la suivante. Le bouton « Précédent », sur le côté, revient en arrière.\n"
     L"Sans manette|Un petit accroc revenait chaque seconde quand aucune manette n'était branchée. C'est corrigé.\n"
-    L"Les textes|Les lettres d'une description pouvaient se mélanger, par exemple aux invocations de W2. C'est corrigé.",
+    L"Les textes|Les lettres d'une description pouvaient se mélanger, par exemple aux invocations de W2. C'est corrigé.\n"
+    L"RecompLauncher|Le jeu s'installe, se lance et se règle maintenant directement depuis RecompLauncher.",
     L"At your screen's rate|What moves on the map is now drawn at the screen's refresh rate: 60, 144, 240 Hz... (Windows; Linux and the Steam Deck stay at 60).\n"
     L"The mouse|On the map, the wheel goes from one of your units to the next. The \"back\" button on the side goes back.\n"
     L"Without a controller|A small hitch came back every second when no controller was plugged in. Fixed.\n"
-    L"Texts|The letters of a description could get mixed up, for example in W2's summons. Fixed.",
+    L"Texts|The letters of a description could get mixed up, for example in W2's summons. Fixed.\n"
+    L"RecompLauncher|The game can now be set up, started and adjusted from RecompLauncher.",
     L"A la frecuencia de tu pantalla|Lo que se mueve en el mapa se dibuja ahora a la frecuencia de la pantalla: 60, 144, 240 Hz... (Windows; Linux y Steam Deck siguen a 60).\n"
     L"El ratón|En el mapa, la rueda pasa de una de tus unidades a la siguiente. El botón «Atrás» del lateral vuelve atrás.\n"
     L"Sin mando|Había un pequeño tirón cada segundo cuando no había ningún mando conectado. Corregido.\n"
-    L"Los textos|Las letras de una descripción podían mezclarse, por ejemplo en las invocaciones de W2. Corregido.",
+    L"Los textos|Las letras de una descripción podían mezclarse, por ejemplo en las invocaciones de W2. Corregido.\n"
+    L"RecompLauncher|El juego ya se instala, se inicia y se ajusta desde RecompLauncher.",
     L"Na frequência da sua tela|O que se move no mapa agora é desenhado na frequência da tela: 60, 144, 240 Hz... (Windows; Linux e Steam Deck continuam em 60).\n"
     L"O mouse|No mapa, a roda passa de uma das suas unidades para a próxima. O botão \"Voltar\" da lateral volta.\n"
     L"Sem controle|Havia um pequeno engasgo a cada segundo quando nenhum controle estava conectado. Corrigido.\n"
-    L"Os textos|As letras de uma descrição podiam se misturar, por exemplo nas invocações de W2. Corrigido.",
+    L"Os textos|As letras de uma descrição podiam se misturar, por exemplo nas invocações de W2. Corrigido.\n"
+    L"RecompLauncher|O jogo agora pode ser instalado, iniciado e ajustado pelo RecompLauncher.",
     L"Mit der Bildrate Ihres Bildschirms|Was sich auf der Karte bewegt, wird jetzt mit der Bildrate des Bildschirms gezeichnet: 60, 144, 240 Hz ... (Windows; Linux und Steam Deck bleiben bei 60).\n"
     L"Die Maus|Auf der Karte geht das Mausrad von einer Ihrer Einheiten zur nächsten. Die seitliche Zurück-Taste geht zurück.\n"
     L"Ohne Controller|Ohne angeschlossenen Controller gab es jede Sekunde einen kleinen Ruckler. Behoben.\n"
-    L"Texte|Die Buchstaben einer Beschreibung konnten durcheinandergeraten, zum Beispiel bei den Beschwörungen von W2. Behoben.",
+    L"Texte|Die Buchstaben einer Beschreibung konnten durcheinandergeraten, zum Beispiel bei den Beschwörungen von W2. Behoben.\n"
+    L"RecompLauncher|Das Spiel lässt sich jetzt in RecompLauncher einrichten, starten und einstellen.",
     L"Alla frequenza del tuo schermo|Ciò che si muove sulla mappa è ora disegnato alla frequenza dello schermo: 60, 144, 240 Hz... (Windows; Linux e Steam Deck restano a 60).\n"
     L"Il mouse|Sulla mappa, la rotellina passa da una delle tue unità alla successiva. Il tasto \"Indietro\" sul lato torna indietro.\n"
     L"Senza controller|C'era un piccolo scatto ogni secondo quando nessun controller era collegato. Risolto.\n"
-    L"I testi|Le lettere di una descrizione potevano mescolarsi, per esempio nelle evocazioni di W2. Risolto.",
+    L"I testi|Le lettere di una descrizione potevano mescolarsi, per esempio nelle evocazioni di W2. Risolto.\n"
+    L"RecompLauncher|Ora il gioco si installa, si avvia e si regola da RecompLauncher.",
 };
 
 // ---- The game ----
@@ -1052,6 +1099,7 @@ int GamePicture(const DlInput* in, uint32_t* pixels, int16_t* audio, int audioMa
 
     // the game's rumble, to Xbox and PlayStation controllers alike (DarkLauncher sends only changes, and
     // nothing outside the game)
+    TellOldSaves();
     g_smoothMotion = g_smoothSetting != 0;
     uint32_t motors = g_motors;
     dl_rumble(int(motors >> 16), int(motors & 0xFFFF));
