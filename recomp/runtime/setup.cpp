@@ -1,13 +1,22 @@
 // First launch without game data: this program holds no part of the game's
 // pictures, sounds or text. The player points it at the files of their own copy
 // of Crystal Defenders (Xbox 360), which are copied into the "game" folder next
-// to the program.
+// to the program, or into the data folder given with --data.
 #include "setup.h"
+#include "guest.h"
 #include "translations.h"
 
 #include <windows.h>
 
 #include <shlobj.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+#endif
+
+#include <file.h>
+#include <image.h>
+#include <xex.h>
 
 #include <cstdio>
 #include <cstring>
@@ -234,13 +243,13 @@ static std::filesystem::path BrowseForFolder()
 
 #endif
 
-bool RunFirstTimeSetup(const std::filesystem::path& programFolder)
+bool RunFirstTimeSetup(const std::filesystem::path& programFolder, const std::filesystem::path& gameFolder)
 {
     // The console's folder dropped next to the program is installed without a
     // question: the simplest way on a Steam Deck, where dialogs are awkward.
     {
         std::filesystem::path package = FindPackage(programFolder);
-        std::filesystem::path target = programFolder / "game";
+        std::filesystem::path target = gameFolder / "game";
         if (!package.empty())
         {
             std::error_code error;
@@ -297,7 +306,7 @@ bool RunFirstTimeSetup(const std::filesystem::path& programFolder)
         }
 
         std::error_code error;
-        std::filesystem::path target = programFolder / "game";
+        std::filesystem::path target = gameFolder / "game";
         std::filesystem::create_directories(target, error);
         if (!package.empty())
         {
@@ -321,4 +330,142 @@ bool RunFirstTimeSetup(const std::filesystem::path& programFolder)
         return true;
     }
 #endif
+}
+
+// ---- --prepare (RecompLauncher's setup step) ----
+// It prints "progress <0 to 1> <text>", and "wrong-input game <why>" for a copy that is not the right one.
+
+static void Say(const char* line)
+{
+    printf("%s\n", line);
+    fflush(stdout);
+}
+
+// Is this folder's default.xex whole, and the one this program was made from? The same check as main()'s
+// at each start, for a file that may also be damaged.
+static bool HoldsTheRightGame(const std::filesystem::path& folder)
+{
+    if (!LooksLikeTheGame(folder))
+        return false;
+    std::vector<uint8_t> file = LoadFile(folder / "default.xex");
+    const size_t size = file.size();
+    if (size < sizeof(Xex2Header))
+        return false;
+    const auto* header = reinterpret_cast<const Xex2Header*>(file.data());
+    const uint64_t headerSize = header->headerSize, security = header->securityOffset;
+    if (headerSize > size || security + sizeof(Xex2SecurityInfo) > headerSize ||
+        reinterpret_cast<const Xex2SecurityInfo*>(file.data() + security)->imageSize != PPC_IMAGE_SIZE)
+        return false;
+    // XenonUtils reads as far as the header says: in a file cut short, that is these zeros, which its
+    // hashes then refuse.
+    file.resize(size + PPC_IMAGE_SIZE + 0x10000);
+    Image image = Image::ParseImage(file.data(), file.size());
+    return image.data != nullptr && image.base == PPC_IMAGE_BASE && image.size == PPC_IMAGE_SIZE;
+}
+
+// Held until the program ends, however it ends: one --prepare at a time for a folder.
+static bool LockFolder(const std::filesystem::path& folder)
+{
+#ifdef _WIN32
+    return CreateFileW((folder / "prepare.lock").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr) != INVALID_HANDLE_VALUE;
+#else
+    int file = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    return file >= 0 && flock(file, LOCK_EX | LOCK_NB) == 0;
+#endif
+}
+
+int PrepareGame(const std::filesystem::path& source, const std::filesystem::path& gameFolder)
+{
+    namespace fs = std::filesystem;
+    const fs::path game = gameFolder / "game", made = gameFolder / "game.new", old = gameFolder / "game.old";
+    std::error_code error, ignored;
+    fs::create_directories(gameFolder, error);
+    if (error || !LockFolder(gameFolder))
+    {
+        Say(error ? "The game's folder cannot be written to." : "The game is already being installed. Wait for that to finish, then try again.");
+        return 1;
+    }
+    Say("progress 0.01 Checking the game");
+    fs::remove_all(made, ignored); // what a run stopped half-way left
+    if (HoldsTheRightGame(game))
+    {
+        fs::remove_all(old, ignored);
+        Say("progress 1 Already installed");
+        return 0;
+    }
+    if (source.empty())
+    {
+        Say("The installed game is missing or damaged. Choose your copy of Crystal Defenders to install it again.");
+        return 1;
+    }
+
+    // The package itself, the console's folder, or files already extracted (their folder or default.xex)
+    fs::path package, folder = source;
+    if (fs::is_regular_file(source, ignored))
+    {
+        folder = source.parent_path();
+        if (source.filename() != "default.xex")
+            package = source;
+    }
+    else if (!LooksLikeTheGame(source))
+    {
+        package = FindPackage(source);
+    }
+    if (package.empty() ? !LooksLikeTheGame(folder) : !IsGamePackage(package))
+    {
+        Say("wrong-input game This is not Crystal Defenders for Xbox 360. Choose the console's CRYSTAL DEFENDERS (or 58410989) folder, "
+            "the file in it, or a folder with default.xex and Media.");
+        return 1;
+    }
+
+    // Beside the old one, which is replaced once the new one is whole
+    if (package.empty())
+    {
+        if (!HoldsTheRightGame(folder))
+        {
+            Say("wrong-input game The default.xex in this folder is damaged, or not from the version of the game this program was made for.");
+            return 1;
+        }
+        const fs::path inside = fs::weakly_canonical(gameFolder, ignored).lexically_relative(fs::weakly_canonical(folder, ignored));
+        if (!inside.empty() && *inside.begin() != "..")
+        {
+            Say("wrong-input game The game would be installed inside this folder. Move your copy to a folder of its own, then choose it there.");
+            return 1;
+        }
+        Say("progress 0.1 Copying the game");
+        fs::copy(folder, made, fs::copy_options::recursive, error);
+    }
+    else
+    {
+        Say("progress 0.1 Unpacking the game");
+        fs::create_directories(made, error);
+        if (!error && !ExtractPackage(package, made))
+            error = std::make_error_code(std::errc::io_error);
+    }
+    if (error)
+    {
+        fs::remove_all(made, ignored);
+        Say("The game could not be installed. Check that there is free space, and that your copy is whole.");
+        return 1;
+    }
+    Say("progress 0.9 Checking the installed game");
+    if (!HoldsTheRightGame(made))
+    {
+        fs::remove_all(made, ignored);
+        Say("wrong-input game This copy is damaged, or not from the version of the game this program was made for.");
+        return 1;
+    }
+    fs::remove_all(old, ignored);
+    if (fs::exists(game, ignored))
+        fs::rename(game, old, error);
+    if (!error)
+        fs::rename(made, game, error);
+    if (error)
+    {
+        Say("The old files of the game could not be replaced. Close the game, then try again.");
+        return 1;
+    }
+    fs::remove_all(old, ignored);
+    Say("progress 1 Installed");
+    return 0;
 }

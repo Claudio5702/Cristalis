@@ -752,6 +752,40 @@ static void RunGuest()
     Log("Guest entry point returned (r3=%08X).", ctx.r3.u32);
 }
 
+std::filesystem::path g_dataFolder;
+
+static std::filesystem::path ProgramFolder()
+{
+    wchar_t program[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, program, MAX_PATH);
+    return std::filesystem::path(program).parent_path();
+}
+
+// The value of an option, "--name <value>" or "--name=<value>"; from the wide command line on Windows, as
+// a folder may hold any character. Empty without the option.
+static std::filesystem::path PathOption(int argc, char* argv[], const char* name)
+{
+    std::vector<std::filesystem::path> arguments(argv, argv + argc);
+#ifdef _WIN32
+    if (wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &argc))
+    {
+        arguments.assign(wide, wide + argc);
+        LocalFree(wide);
+    }
+#endif
+    const auto option = std::filesystem::path(name).native();
+    const auto withValue = std::filesystem::path(std::string(name) + "=").native();
+    for (size_t i = 1; i < arguments.size(); i++)
+    {
+        const auto& argument = arguments[i].native();
+        if (argument == option && i + 1 < arguments.size())
+            return arguments[i + 1];
+        if (argument.starts_with(withValue))
+            return argument.substr(withValue.size());
+    }
+    return {};
+}
+
 int main(int argc, char* argv[])
 {
 #ifdef CD_DARKLAUNCHER
@@ -766,7 +800,7 @@ int main(int argc, char* argv[])
     // program's own folder and look for the game data next to it.
     // (Arguments starting with "--" are options, such as --no-launcher.)
     std::string xexPath;
-    bool installOnly = false;
+    bool installOnly = false, prepareOnly = false;
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--install-from") == 0)
@@ -774,10 +808,14 @@ int main(int argc, char* argv[])
             installOnly = true;
             i++;
         }
-        else if (strcmp(argv[i], "--ini") == 0 || strcmp(argv[i], "--ui-audit") == 0 || strcmp(argv[i], "--gpu-check") == 0 ||
+        else if (strcmp(argv[i], "--prepare") == 0)
+        {
+            prepareOnly = true;
+        }
+        else if (strcmp(argv[i], "--data") == 0 || strcmp(argv[i], "--game") == 0 || strcmp(argv[i], "--ini") == 0 || strcmp(argv[i], "--ui-audit") == 0 || strcmp(argv[i], "--gpu-check") == 0 ||
             strcmp(argv[i], "--bench") == 0)
         {
-            i++; // DarkLauncher's options, with their value
+            i++; // these options, and DarkLauncher's, with their value
         }
         else if (strncmp(argv[i], "--", 2) != 0 && xexPath.empty())
         {
@@ -798,21 +836,46 @@ int main(int argc, char* argv[])
                 _wputenv_s(L"CD_SETUP_SOURCE", wide[i + 1]);
         }
         LocalFree(wide);
-        wchar_t program[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, program, MAX_PATH);
-        std::filesystem::path folder = std::filesystem::path(program).parent_path();
+        std::filesystem::path folder = ProgramFolder();
         SetCurrentDirectoryW(folder.c_str());
-        return RunFirstTimeSetup(folder) ? 0 : 2;
+        return RunFirstTimeSetup(folder, folder) ? 0 : 2;
     }
 #else
     (void)installOnly;
 #endif
+    // The data folder. One given by its name alone is looked for from the program's folder, as
+    // crystal_defenders.sh and a start from the settings menu both change the current one.
+    g_dataFolder = PathOption(argc, argv, "--data");
+    if (const wchar_t* given = _wgetenv(L"RECOMPLAUNCHER_DATA"); g_dataFolder.empty() && given != nullptr)
+        g_dataFolder = given;
+    if (!g_dataFolder.empty())
+        g_dataFolder = (ProgramFolder() / g_dataFolder / "").lexically_normal().parent_path();
+    // --prepare --game=<the player's copy>: installs the game without a window, then ends (RecompLauncher).
+    if (prepareOnly)
+        return PrepareGame(PathOption(argc, argv, "--game"), g_dataFolder.empty() ? ProgramFolder() : g_dataFolder);
+    if (!g_dataFolder.empty())
+    {
+        if (!xexPath.empty())
+            xexPath = std::filesystem::absolute(xexPath).string();
+        // Everything below is kept in the current folder.
+        std::error_code error;
+        std::filesystem::create_directories(g_dataFolder, error);
+        std::filesystem::current_path(g_dataFolder, error);
+        if (error)
+        {
+            Log("The data folder cannot be used: %s", error.message().c_str());
+            return 1;
+        }
+        std::error_code missing;
+        if (xexPath.empty() && !std::filesystem::exists("game/default.xex", missing) && !RunFirstTimeSetup(ProgramFolder(), g_dataFolder))
+            return 0;
+        if (xexPath.empty())
+            xexPath = "game/default.xex";
+    }
     if (xexPath.empty())
     {
         xexPath = "default.xex";
-        wchar_t program[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, program, MAX_PATH);
-        std::filesystem::path folder = std::filesystem::path(program).parent_path();
+        std::filesystem::path folder = ProgramFolder();
         SetCurrentDirectoryW(folder.c_str());
         bool found = false;
         for (const char* candidate : { "game/default.xex", "default.xex", "../extracted/default.xex", "../../extracted/default.xex" })
@@ -828,7 +891,7 @@ int main(int argc, char* argv[])
         // No game data yet: ask for the player's own copy of the game.
         if (!found)
         {
-            if (!RunFirstTimeSetup(folder))
+            if (!RunFirstTimeSetup(folder, folder))
                 return 0;
             xexPath = "game/default.xex";
         }
