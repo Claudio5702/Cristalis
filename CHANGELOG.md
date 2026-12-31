@@ -13,8 +13,9 @@ on DarkLauncher's "What's new" page.
   asks for your copy of the game, installs it, starts straight into the game and shows its main settings
   on the game's page.
 - Under RecompLauncher the game, the saves, the settings and the screenshots are now in the `recompdata`
-  folder. **If you already play with RecompLauncher**, move your `saves` folder into `recompdata` to
-  keep your saves.
+  folder. **If you already play with RecompLauncher**, move your `saves` folder and
+  `crystal_defenders.ini` into `recompdata` to keep your saves and settings. It asks for your copy of the
+  game once more.
 - Closing the game with RecompLauncher's Close Game no longer brings safe mode at the next start; a real
   crash still does.
 - New options, for any launcher: `--data <folder>` and `--prepare` (see `docs/DEVELOPERS.md`).
