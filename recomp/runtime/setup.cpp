@@ -450,7 +450,8 @@ static bool CopyFolder(const std::filesystem::path& from, const std::filesystem:
 
 // The copy the game was installed from, or the last good one chosen since, is noted beside the game.
 // RecompLauncher gives it again after each release: by then the folder may still be there without the
-// game in it, which is no reason to refuse it.
+// game in it, which is no reason to refuse it. A game installed before there was a note gets one at the next run,
+// with that copy unchecked (empty without one): what is installed keeps starting.
 static bool IsNotedCopy(const std::filesystem::path& note, const std::filesystem::path& source)
 {
     const std::vector<uint8_t> noted = LoadFile(note);
@@ -483,9 +484,12 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
     const bool installed = HoldsTheRightGame(game);
     if (installed)
         fs::remove_all(old, ignored);
+    const bool given = !source.empty() && fs::exists(source, ignored), noted = fs::exists(note, ignored);
     // Another copy than the noted one was just chosen: it is looked at below, even with the game installed
-    if (installed && (source.empty() || IsNotedCopy(note, source) || !fs::exists(source, ignored)))
+    if (installed && (!given || !noted || IsNotedCopy(note, source)))
     {
+        if (!noted)
+            NoteCopy(note, given ? source : fs::path());
         Say("progress 1 Already installed");
         return 0;
     }
