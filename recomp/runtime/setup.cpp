@@ -20,6 +20,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -134,8 +135,28 @@ static std::filesystem::path FindPackage(const std::filesystem::path& folder)
     return {};
 }
 
-// Writes every file of the package under the target folder.
-static bool ExtractPackage(const std::filesystem::path& path, const std::filesystem::path& target)
+// How far --prepare's copying is, by the bytes written: a "progress" line for each hundredth, 0.10 to 0.90.
+struct CopyProgress
+{
+    const char* text{};
+    uint64_t total{}, done{};
+    int shown = 10;
+
+    void Add(uint64_t bytes)
+    {
+        done += bytes;
+        const int now = 10 + (done < total ? int(double(done) / double(total) * 80) : 80);
+        if (now == shown)
+            return;
+        shown = now;
+        printf("progress 0.%d %s\n", now, text);
+        fflush(stdout);
+    }
+};
+
+// Writes every file of the package under the target folder; onlyProgram: all but default.xex are left empty.
+static bool ExtractPackage(const std::filesystem::path& path, const std::filesystem::path& target, bool onlyProgram = false,
+    CopyProgress* progress = nullptr)
 {
     Package package;
     package.file = _wfopen(path.c_str(), L"rb");
@@ -179,6 +200,12 @@ static bool ExtractPackage(const std::filesystem::path& path, const std::filesys
             ok = package.NextBlock(tableBlock, tableBlock) || (tableBlock++, package.tableShift != 0);
     }
 
+    for (const Entry& entry : entries)
+    {
+        if (progress != nullptr && !entry.name.empty() && !entry.directory)
+            progress->total += entry.size;
+    }
+
     for (size_t i = 0; ok && i < entries.size(); i++)
     {
         const Entry& entry = entries[i];
@@ -205,11 +232,13 @@ static bool ExtractPackage(const std::filesystem::path& path, const std::filesys
         FILE* file = _wfopen(out.c_str(), L"wb");
         ok = file != nullptr;
         uint32_t current = entry.firstBlock;
-        for (uint32_t remaining = entry.size; ok && remaining != 0;)
+        for (uint32_t remaining = onlyProgram && entry.name != "default.xex" ? 0 : entry.size; ok && remaining != 0;)
         {
             uint32_t chunk = remaining < 0x1000 ? remaining : 0x1000;
             ok = package.ReadBlock(current, block.data()) && fwrite(block.data(), 1, chunk, file) == chunk;
             remaining -= chunk;
+            if (ok && progress != nullptr)
+                progress->Add(chunk);
             if (ok && remaining != 0)
             {
                 if (entry.consecutive)
@@ -335,6 +364,8 @@ bool RunFirstTimeSetup(const std::filesystem::path& programFolder, const std::fi
 // ---- --prepare (RecompLauncher's setup step) ----
 // It prints "progress <0 to 1> <text>", and "wrong-input game <why>" for a copy that is not the right one.
 
+static const char kWrongCopy[] = "wrong-input game This copy is damaged, or not from the version of the game this program was made for.";
+
 static void Say(const char* line)
 {
     printf("%s\n", line);
@@ -374,10 +405,73 @@ static bool LockFolder(const std::filesystem::path& folder)
 #endif
 }
 
+// Copies what a folder holds, as std::filesystem::copy does, and says how far it is.
+static bool CopyFolder(const std::filesystem::path& from, const std::filesystem::path& to, CopyProgress& progress)
+{
+    namespace fs = std::filesystem;
+    std::error_code error;
+    std::vector<fs::path> files;
+    fs::create_directories(to, error);
+    for (auto it = fs::recursive_directory_iterator(from, fs::directory_options::follow_directory_symlink, error);
+         !error && it != fs::recursive_directory_iterator(); it.increment(error))
+    {
+        const fs::path relative = it->path().lexically_relative(from);
+        if (it->is_directory(error))
+            fs::create_directories(to / relative, error);
+        else if (!error)
+        {
+            files.push_back(relative);
+            progress.total += it->file_size(error);
+        }
+        if (error)
+            return false;
+    }
+
+    bool ok = !error;
+    std::vector<uint8_t> block(0x100000);
+    for (size_t i = 0; ok && i < files.size(); i++)
+    {
+        // Opened by their own names: _wfopen takes any letter case on Linux, where two files may differ by it only
+        std::ifstream in(from / files[i], std::ios::binary);
+        std::ofstream out(to / files[i], std::ios::binary);
+        ok = in && out;
+        while (ok && in)
+        {
+            in.read(reinterpret_cast<char*>(block.data()), std::streamsize(block.size()));
+            out.write(reinterpret_cast<const char*>(block.data()), in.gcount());
+            ok = bool(out);
+            progress.Add(uint64_t(in.gcount()));
+        }
+        out.close();
+        ok = ok && out;
+    }
+    return ok && progress.done == progress.total;
+}
+
+// The copy the game was installed from, or the last good one chosen since, is noted beside the game.
+// RecompLauncher gives it again after each release: by then the folder may still be there without the
+// game in it, which is no reason to refuse it. A game installed before there was a note gets one at the next run,
+// with that copy unchecked (empty without one): what is installed keeps starting.
+static bool IsNotedCopy(const std::filesystem::path& note, const std::filesystem::path& source)
+{
+    const std::vector<uint8_t> noted = LoadFile(note);
+    const auto& path = source.native();
+    return noted.size() == path.size() * sizeof(path[0]) && memcmp(noted.data(), path.data(), noted.size()) == 0;
+}
+
+static void NoteCopy(const std::filesystem::path& note, const std::filesystem::path& source)
+{
+    if (FILE* file = _wfopen(note.c_str(), L"wb"))
+    {
+        fwrite(source.c_str(), sizeof(source.native()[0]), source.native().size(), file);
+        fclose(file);
+    }
+}
+
 int PrepareGame(const std::filesystem::path& source, const std::filesystem::path& gameFolder)
 {
     namespace fs = std::filesystem;
-    const fs::path game = gameFolder / "game", made = gameFolder / "game.new", old = gameFolder / "game.old";
+    const fs::path game = gameFolder / "game", made = gameFolder / "game.new", old = gameFolder / "game.old", note = gameFolder / "game.from";
     std::error_code error, ignored;
     fs::create_directories(gameFolder, error);
     if (error || !LockFolder(gameFolder))
@@ -387,9 +481,15 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
     }
     Say("progress 0.01 Checking the game");
     fs::remove_all(made, ignored); // what a run stopped half-way left
-    if (HoldsTheRightGame(game))
-    {
+    const bool installed = HoldsTheRightGame(game);
+    if (installed)
         fs::remove_all(old, ignored);
+    const bool given = !source.empty() && fs::exists(source, ignored), noted = fs::exists(note, ignored);
+    // Another copy than the noted one was just chosen: it is looked at below, even with the game installed
+    if (installed && (!given || !noted || IsNotedCopy(note, source)))
+    {
+        if (!noted)
+            NoteCopy(note, given ? source : fs::path());
         Say("progress 1 Already installed");
         return 0;
     }
@@ -418,7 +518,6 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
         return 1;
     }
 
-    // Beside the old one, which is replaced once the new one is whole
     if (package.empty())
     {
         if (!HoldsTheRightGame(folder))
@@ -432,14 +531,36 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
             Say("wrong-input game The game would be installed inside this folder. Move your copy to a folder of its own, then choose it there.");
             return 1;
         }
+    }
+    if (installed)
+    {
+        // Of a package, only the default.xex is taken out to look at it
+        const bool right = package.empty() || (ExtractPackage(package, made, true) && HoldsTheRightGame(made));
+        fs::remove_all(made, ignored);
+        if (!right)
+        {
+            Say(kWrongCopy);
+            return 1;
+        }
+        NoteCopy(note, source);
+        Say("progress 1 Already installed");
+        return 0;
+    }
+
+    // Beside the old one, which is replaced once the new one is whole
+    if (package.empty())
+    {
         Say("progress 0.1 Copying the game");
-        fs::copy(folder, made, fs::copy_options::recursive, error);
+        CopyProgress progress{ "Copying the game" };
+        if (!CopyFolder(folder, made, progress))
+            error = std::make_error_code(std::errc::io_error);
     }
     else
     {
         Say("progress 0.1 Unpacking the game");
         fs::create_directories(made, error);
-        if (!error && !ExtractPackage(package, made))
+        CopyProgress progress{ "Unpacking the game" };
+        if (!error && !ExtractPackage(package, made, false, &progress))
             error = std::make_error_code(std::errc::io_error);
     }
     if (error)
@@ -452,7 +573,7 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
     if (!HoldsTheRightGame(made))
     {
         fs::remove_all(made, ignored);
-        Say("wrong-input game This copy is damaged, or not from the version of the game this program was made for.");
+        Say(kWrongCopy);
         return 1;
     }
     fs::remove_all(old, ignored);
@@ -466,6 +587,7 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
         return 1;
     }
     fs::remove_all(old, ignored);
+    NoteCopy(note, source);
     Say("progress 1 Installed");
     return 0;
 }

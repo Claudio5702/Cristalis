@@ -7,6 +7,13 @@ changes (2.0) for a change of the whole. Each
 version has its Git tag (`v1.0`, `v1.01`...). What is new in a version is also shown once in the game,
 on DarkLauncher's "What's new" page.
 
+## Next version
+
+- **RecompLauncher, another copy chosen with the game installed**: it is now looked at, and one that is not
+  the game is refused with the reason, as at the first setup. It said "Already installed" before. The
+  installed game stays as it is.
+- **RecompLauncher's progress bar moves** while the game is copied or unpacked; it stood at 10 % until the end.
+
 ## 1.12.1
 
 - **Set up and started from RecompLauncher**: each release has a `recomplauncher.json`. RecompLauncher
