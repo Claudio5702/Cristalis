@@ -12,6 +12,7 @@ on DarkLauncher's "What's new" page.
 - **RecompLauncher, another copy chosen with the game installed**: it is now looked at, and one that is not
   the game is refused with the reason, as at the first setup. It said "Already installed" before. The
   installed game stays as it is.
+- **RecompLauncher's progress bar moves** while the game is copied or unpacked; it stood at 10 % until the end.
 
 ## 1.12.1
 
