@@ -134,8 +134,8 @@ static std::filesystem::path FindPackage(const std::filesystem::path& folder)
     return {};
 }
 
-// Writes every file of the package under the target folder.
-static bool ExtractPackage(const std::filesystem::path& path, const std::filesystem::path& target)
+// Writes every file of the package under the target folder; onlyProgram: all but default.xex are left empty.
+static bool ExtractPackage(const std::filesystem::path& path, const std::filesystem::path& target, bool onlyProgram = false)
 {
     Package package;
     package.file = _wfopen(path.c_str(), L"rb");
@@ -205,7 +205,7 @@ static bool ExtractPackage(const std::filesystem::path& path, const std::filesys
         FILE* file = _wfopen(out.c_str(), L"wb");
         ok = file != nullptr;
         uint32_t current = entry.firstBlock;
-        for (uint32_t remaining = entry.size; ok && remaining != 0;)
+        for (uint32_t remaining = onlyProgram && entry.name != "default.xex" ? 0 : entry.size; ok && remaining != 0;)
         {
             uint32_t chunk = remaining < 0x1000 ? remaining : 0x1000;
             ok = package.ReadBlock(current, block.data()) && fwrite(block.data(), 1, chunk, file) == chunk;
@@ -335,6 +335,8 @@ bool RunFirstTimeSetup(const std::filesystem::path& programFolder, const std::fi
 // ---- --prepare (RecompLauncher's setup step) ----
 // It prints "progress <0 to 1> <text>", and "wrong-input game <why>" for a copy that is not the right one.
 
+static const char kWrongCopy[] = "wrong-input game This copy is damaged, or not from the version of the game this program was made for.";
+
 static void Say(const char* line)
 {
     printf("%s\n", line);
@@ -374,10 +376,29 @@ static bool LockFolder(const std::filesystem::path& folder)
 #endif
 }
 
+// The copy the game was installed from, or the last good one chosen since, is noted beside the game.
+// RecompLauncher gives it again after each release: by then the folder may still be there without the
+// game in it, which is no reason to refuse it.
+static bool IsNotedCopy(const std::filesystem::path& note, const std::filesystem::path& source)
+{
+    const std::vector<uint8_t> noted = LoadFile(note);
+    const auto& path = source.native();
+    return noted.size() == path.size() * sizeof(path[0]) && memcmp(noted.data(), path.data(), noted.size()) == 0;
+}
+
+static void NoteCopy(const std::filesystem::path& note, const std::filesystem::path& source)
+{
+    if (FILE* file = _wfopen(note.c_str(), L"wb"))
+    {
+        fwrite(source.c_str(), sizeof(source.native()[0]), source.native().size(), file);
+        fclose(file);
+    }
+}
+
 int PrepareGame(const std::filesystem::path& source, const std::filesystem::path& gameFolder)
 {
     namespace fs = std::filesystem;
-    const fs::path game = gameFolder / "game", made = gameFolder / "game.new", old = gameFolder / "game.old";
+    const fs::path game = gameFolder / "game", made = gameFolder / "game.new", old = gameFolder / "game.old", note = gameFolder / "game.from";
     std::error_code error, ignored;
     fs::create_directories(gameFolder, error);
     if (error || !LockFolder(gameFolder))
@@ -387,9 +408,12 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
     }
     Say("progress 0.01 Checking the game");
     fs::remove_all(made, ignored); // what a run stopped half-way left
-    if (HoldsTheRightGame(game))
-    {
+    const bool installed = HoldsTheRightGame(game);
+    if (installed)
         fs::remove_all(old, ignored);
+    // Another copy than the noted one was just chosen: it is looked at below, even with the game installed
+    if (installed && (source.empty() || IsNotedCopy(note, source) || !fs::exists(source, ignored)))
+    {
         Say("progress 1 Already installed");
         return 0;
     }
@@ -418,7 +442,6 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
         return 1;
     }
 
-    // Beside the old one, which is replaced once the new one is whole
     if (package.empty())
     {
         if (!HoldsTheRightGame(folder))
@@ -432,6 +455,25 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
             Say("wrong-input game The game would be installed inside this folder. Move your copy to a folder of its own, then choose it there.");
             return 1;
         }
+    }
+    if (installed)
+    {
+        // Of a package, only the default.xex is taken out to look at it
+        const bool right = package.empty() || (ExtractPackage(package, made, true) && HoldsTheRightGame(made));
+        fs::remove_all(made, ignored);
+        if (!right)
+        {
+            Say(kWrongCopy);
+            return 1;
+        }
+        NoteCopy(note, source);
+        Say("progress 1 Already installed");
+        return 0;
+    }
+
+    // Beside the old one, which is replaced once the new one is whole
+    if (package.empty())
+    {
         Say("progress 0.1 Copying the game");
         fs::copy(folder, made, fs::copy_options::recursive, error);
     }
@@ -452,7 +494,7 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
     if (!HoldsTheRightGame(made))
     {
         fs::remove_all(made, ignored);
-        Say("wrong-input game This copy is damaged, or not from the version of the game this program was made for.");
+        Say(kWrongCopy);
         return 1;
     }
     fs::remove_all(old, ignored);
@@ -466,6 +508,7 @@ int PrepareGame(const std::filesystem::path& source, const std::filesystem::path
         return 1;
     }
     fs::remove_all(old, ignored);
+    NoteCopy(note, source);
     Say("progress 1 Installed");
     return 0;
 }

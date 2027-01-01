@@ -103,7 +103,8 @@ For a launcher (RecompLauncher uses both, see `recomplauncher.json`; without the
   `RECOMPLAUNCHER_DATA` does the same.
 - `--prepare --game=<the player's copy>`: installs the game into `<data folder>\game` without a window and
   ends, with 0 once it is there. The copy is the console's package, its folder, or a folder with
-  `default.xex` and `Media`. Without `--game` it only checks that the installed game is whole.
+  `default.xex` and `Media`. Without `--game` it only checks that the installed game is whole. With the
+  game installed, another copy than the last one (noted in `game.from`) is only checked, not installed again.
 
 Test hooks, as environment variables:
 
